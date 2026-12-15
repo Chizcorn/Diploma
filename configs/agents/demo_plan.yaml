@@ -1,0 +1,9 @@
+id: demo_plan
+name: Plan-and-Execute (демо)
+type: builtin
+strategy: plan_execute
+model: demo_model
+settings:
+  max_steps: 15
+  timeout: 300
+tools: [list_files, read_file, search_text, write_file, parse_json]

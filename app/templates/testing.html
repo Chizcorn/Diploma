@@ -1,0 +1,84 @@
+{% extends 'base.html' %}
+{% block title %}Тестирование{% endblock %}
+{% block script %}<script type="module" src="/static/testing.js"></script>{% endblock %}
+{% block content %}
+<h1>Тестирование</h1>
+
+<section aria-labelledby="setup-heading">
+    <h2 id="setup-heading">Параметры эксперимента</h2>
+    <form id="experiment-form" class="editor">
+        <div class="form-grid test-grid">
+            <label>Тестовое задание
+                <select name="task_id" id="task-select" required><option value="">Загрузка…</option></select>
+            </label>
+            <label>Повторения
+                <input name="repeats" type="number" min="1" max="10" value="1" required>
+            </label>
+            <label>Максимум шагов
+                <input name="max_steps" type="number" min="1" max="100" placeholder="Из настроек агента">
+            </label>
+            <label>Тайм-аут запуска, с
+                <input name="timeout" type="number" min="1" max="3600" placeholder="Из настроек агента">
+            </label>
+        </div>
+        <div id="task-info" class="task-info" hidden>
+            <p id="task-description"></p>
+            <details id="task-details" hidden>
+                <summary>Входные файлы и ограничения</summary>
+                <dl id="task-details-list"></dl>
+            </details>
+        </div>
+        <div class="table-scroll selection-table">
+            <table>
+                <caption class="sr-only">Агенты для запуска</caption>
+                <thead><tr><th class="select-col" scope="col">Выбор</th><th scope="col">Агент</th><th scope="col">Стратегия</th><th scope="col">Модель для эксперимента</th></tr></thead>
+                <tbody id="selection-rows"><tr><td colspan="4">Загрузка…</td></tr></tbody>
+            </table>
+        </div>
+        <p id="demo-note" class="hint" hidden>Выбрана демонстрационная модель со сценарными ответами. Её результаты подходят для проверки стенда.</p>
+        <div class="actions">
+            <button type="submit" class="primary" id="start-run" disabled>Запустить тестирование</button>
+            <button type="button" id="stop-run" disabled>Остановить эксперимент</button>
+        </div>
+    </form>
+    <p id="test-message" class="message" role="status" hidden></p>
+    <ul class="warnings" id="task-warnings" aria-label="Ошибки файлов задач" hidden></ul>
+</section>
+
+<section aria-labelledby="log-heading">
+    <div class="section-line">
+        <h2 id="log-heading">Журнал выполнения</h2>
+        <label class="history-label">История экспериментов
+            <select id="history-select"><option value="">Загрузка…</option></select>
+        </label>
+    </div>
+    <p id="experiment-status" class="run-status" role="status" hidden></p>
+    <pre id="log-content" class="log" tabindex="0" aria-label="События выполнения">Выберите эксперимент из истории или запустите новый.</pre>
+</section>
+
+<section aria-labelledby="results-heading">
+    <div class="section-line">
+        <h2 id="results-heading">Результаты запусков</h2>
+        <div class="actions export-actions" id="experiment-exports" hidden>
+            <a class="button" id="csv-export" href="#">Экспорт CSV</a>
+            <a class="button" id="json-export" href="#">Экспорт JSON</a>
+        </div>
+    </div>
+    <div class="table-scroll results-table">
+        <table>
+            <thead><tr><th>Агент</th><th>Модель</th><th>Задача</th><th>Успех</th><th>Время (с)</th><th>Шаги</th><th>Вызовы LLM</th><th>Вызовы инструментов</th><th>Токены</th><th>Подробности</th></tr></thead>
+            <tbody id="result-rows"><tr><td colspan="10">Результатов пока нет.</td></tr></tbody>
+        </table>
+    </div>
+</section>
+
+<section aria-labelledby="comparison-heading">
+    <h2 id="comparison-heading">Сравнение агентов</h2>
+    <div class="table-scroll">
+        <table>
+            <thead><tr><th>Агент</th><th>Модель</th><th>Запуски</th><th>Доля успешных</th><th>Среднее время (с)</th><th>Среднее число шагов</th><th>Среднее число вызовов инструментов</th><th>Средний расход токенов</th></tr></thead>
+            <tbody id="comparison-rows"><tr><td colspan="8">Данных для сравнения пока нет.</td></tr></tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

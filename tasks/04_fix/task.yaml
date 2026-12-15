@@ -1,0 +1,14 @@
+id: fix_code
+name: Исправление расчёта стоимости
+description: В pricing.py функция total_price рассчитывает стоимость заказа. Исправьте выражение возврата так, чтобы оно умножало цену за единицу на количество.
+inputs: [pricing.py]
+constraints:
+  - Сохраните имя функции и порядок параметров unit_price, quantity.
+  - Используйте один оператор return со значением unit_price * quantity.
+tools: [list_files, read_file, search_text, write_file]
+check:
+  type: file_python_ast
+  path: pricing.py
+  expected: |
+    def total_price(unit_price, quantity):
+        return unit_price * quantity

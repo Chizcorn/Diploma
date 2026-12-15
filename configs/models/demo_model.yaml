@@ -1,0 +1,4 @@
+id: demo_model
+name: Демонстрационная модель
+provider: demo
+model: scripted-demo

@@ -1,0 +1,132 @@
+{% extends 'base.html' %}
+{% block title %}Конфигурация{% endblock %}
+{% block script %}<script type="module" src="/static/configuration.js"></script>{% endblock %}
+{% block content %}
+<h1>Конфигурация</h1>
+
+<section aria-labelledby="model-heading">
+    <h2 id="model-heading">Модели</h2>
+    <form class="editor" id="model-form">
+        <div class="form-grid model-grid">
+            <label>Название конфигурации
+                <input name="name" type="text" maxlength="120" required>
+            </label>
+            <label>Провайдер
+                <select name="provider">
+                    <option value="ollama">Ollama</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="openai_compatible">OpenAI-совместимый API</option>
+                    <option value="anthropic">Anthropic</option>
+                    <option value="demo">Демонстрационный провайдер</option>
+                </select>
+            </label>
+            <label>Название или ID модели
+                <input name="model" type="text" maxlength="200" required>
+            </label>
+            <label>Базовый URL
+                <input name="base_url" type="url" spellcheck="false">
+            </label>
+            <label>Переменная окружения с API-ключом
+                <input name="api_key_env" type="text" maxlength="128" spellcheck="false" pattern="[A-Za-z_][A-Za-z0-9_]*" aria-describedby="key-hint">
+            </label>
+            <label>Температура
+                <input name="temperature" type="number" min="0" max="2" step="any" value="0.2" placeholder="По умолчанию у провайдера">
+            </label>
+            <label>Максимум токенов
+                <input name="max_tokens" type="number" min="1" max="131072" value="2048" required>
+            </label>
+            <label>Тайм-аут, с
+                <input name="timeout" type="number" min="0.1" max="7200" step="any" value="120" required>
+            </label>
+        </div>
+        <p id="key-hint" class="hint">Укажите имя переменной из <code>.env</code> или окружения. Для сервера без ключа оставьте поле пустым.</p>
+        <details id="model-options">
+            <summary>Дополнительные параметры модели</summary>
+            <label for="model-parameters">Параметры в формате JSON</label>
+            <textarea name="parameters" id="model-parameters" rows="3" spellcheck="false" placeholder="{}"></textarea>
+        </details>
+        <div class="actions">
+            <button type="submit" class="primary" id="model-save">Добавить модель</button>
+            <button type="button" id="model-cancel" hidden>Отменить изменение</button>
+        </div>
+    </form>
+    <form class="file-import" id="model-import">
+        <span id="model-file-format">Файл модели в формате JSON или YAML</span>
+        <div class="file-pick">
+            <input id="model-file" class="sr-only" name="file" type="file" accept=".json,.yaml,.yml" aria-labelledby="model-file-button model-file-format">
+            <label id="model-file-button" class="button" for="model-file">Выбрать файл</label>
+            <span class="hint" id="model-file-name" aria-live="polite">Файл не выбран</span>
+        </div>
+        <button type="submit">Импортировать конфигурацию</button>
+    </form>
+    <p id="model-message" class="message" role="status" hidden></p>
+    <ul class="warnings" id="model-warnings" aria-label="Ошибки файлов моделей" hidden></ul>
+    <div class="table-scroll">
+        <table>
+            <caption class="sr-only">Настроенные модели</caption>
+            <thead><tr><th>Название</th><th>Провайдер</th><th>Модель</th><th>Адрес</th><th>Состояние</th><th>Действия</th></tr></thead>
+            <tbody id="model-rows"><tr><td colspan="6">Загрузка…</td></tr></tbody>
+        </table>
+    </div>
+</section>
+
+<section aria-labelledby="agent-heading">
+    <h2 id="agent-heading">Агенты</h2>
+    <form id="agent-form" class="editor">
+        <div class="form-grid agent-grid">
+            <label>Название агента
+                <input name="name" type="text" maxlength="120" required>
+            </label>
+            <label>Стратегия
+                <select name="strategy">
+                    <option value="react">ReAct</option>
+                    <option value="plan_execute">Plan-and-Execute</option>
+                    <option value="graph">Graph-based</option>
+                </select>
+            </label>
+            <label>Модель по умолчанию
+                <select name="model" required><option value="">Выберите модель</option></select>
+            </label>
+            <label>Максимум шагов
+                <input name="max_steps" type="number" min="1" max="200" value="15" required>
+            </label>
+            <label>Тайм-аут, с
+                <input name="timeout" type="number" min="0.1" max="7200" step="any" value="300" required>
+            </label>
+        </div>
+        <fieldset>
+            <legend>Разрешённые инструменты</legend>
+            <div class="tool-options">
+                <label><input type="checkbox" name="tools" value="list_files" checked> Список файлов</label>
+                <label><input type="checkbox" name="tools" value="read_file" checked> Чтение файла</label>
+                <label><input type="checkbox" name="tools" value="search_text" checked> Поиск текста</label>
+                <label><input type="checkbox" name="tools" value="write_file" checked> Запись файла</label>
+                <label><input type="checkbox" name="tools" value="parse_json" checked> Разбор JSON</label>
+            </div>
+        </fieldset>
+        <div class="actions">
+            <button type="submit" class="primary" id="agent-save">Добавить агента</button>
+            <button type="button" id="agent-cancel" hidden>Отменить изменение</button>
+        </div>
+    </form>
+    <form class="file-import" id="agent-import">
+        <span id="agent-file-format">Файл агента в формате JSON или YAML</span>
+        <div class="file-pick">
+            <input id="agent-file" class="sr-only" name="file" type="file" accept=".json,.yaml,.yml" aria-labelledby="agent-file-button agent-file-format">
+            <label id="agent-file-button" class="button" for="agent-file">Выбрать файл</label>
+            <span class="hint" id="agent-file-name" aria-live="polite">Файл не выбран</span>
+        </div>
+        <button type="submit">Импортировать конфигурацию</button>
+    </form>
+    <p id="agent-message" class="message" role="status" hidden></p>
+    <ul class="warnings" id="agent-warnings" aria-label="Ошибки файлов агентов" hidden></ul>
+    <div class="table-scroll">
+        <table>
+            <caption class="sr-only">Настроенные агенты</caption>
+            <thead><tr><th>Агент</th><th>Тип</th><th>Стратегия</th><th>Модель</th><th>Инструменты</th><th>Действия</th></tr></thead>
+            <tbody id="agent-rows"><tr><td colspan="6">Загрузка…</td></tr></tbody>
+        </table>
+    </div>
+    <p class="hint external-note">Внешние агенты Claude Code, Cursor Agent и Codex недоступны для запуска. Адаптеры для них не настроены.</p>
+</section>
+{% endblock %}

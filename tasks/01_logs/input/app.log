@@ -1,0 +1,5 @@
+2026-03-16 12:41:00 INFO starting reports API
+2026-03-16 12:41:01 INFO HTTP configured on 8080
+2026-03-16 12:41:01 WARNING unused setting reports.format
+2026-03-16 12:41:02 ERROR ConnectionRefusedError: 127.0.0.1:5432
+2026-03-16 12:41:02 FATAL service initialization aborted

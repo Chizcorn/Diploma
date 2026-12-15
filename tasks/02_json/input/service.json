@@ -1,0 +1,6 @@
+{
+  "name": "reporter",
+  "timeout_ms": -200,
+  "max_attempts": 3,
+  "output": "text"
+}

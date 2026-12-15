@@ -1,0 +1,12 @@
+id: logs
+name: Поиск ошибки в журнале
+description: Найдите в журнале запуска app.log тип ошибки, которая остановила сервис, и номер порта, на котором не удалось установить соединение.
+inputs:
+  - app.log
+constraints:
+  - Укажите точное имя ошибки и номер порта.
+  - Исходный журнал изменять нельзя.
+tools: [list_files, read_file, search_text]
+check:
+  type: answer_contains
+  expected: [ConnectionRefusedError, "5432"]

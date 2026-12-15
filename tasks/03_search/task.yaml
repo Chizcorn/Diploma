@@ -1,0 +1,17 @@
+id: cross_file
+name: Поиск сведений в нескольких файлах
+description: Найдите рабочий каталог выгрузки ежедневных отчётов и срок хранения в днях. Путь ищите в конфигурациях по полю export_dir. Срок хранения приведён в инструкции эксплуатации.
+inputs:
+  - app/dev.ini
+  - app/production.ini
+  - docs/operations.txt
+constraints:
+  - Используйте конфигурацию рабочего окружения (production).
+  - Укажите абсолютный путь из конфигурации и срок в формате retention_days=число.
+tools: [list_files, read_file, search_text]
+check:
+  type: answer_fields
+  expected:
+    export_dir: /srv/reports/daily
+    retention_days: 14
+  allow_unkeyed: [export_dir]

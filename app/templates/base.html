@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}{% endblock %} — AgentBench</title>
+    <link rel="stylesheet" href="/static/style.css">
+    {% block script %}{% endblock %}
+</head>
+<body>
+    <a class="skip-link" href="#main">Перейти к содержимому</a>
+    <header class="top">
+        <div class="container top-inner">
+            <span class="brand">AgentBench</span>
+            <nav aria-label="Разделы стенда">
+                <a href="/configuration"{% if request.url.path == '/configuration' %} aria-current="page"{% endif %}>Конфигурация</a>
+                <a href="/testing"{% if request.url.path == '/testing' %} aria-current="page"{% endif %}>Тестирование</a>
+            </nav>
+        </div>
+    </header>
+    <main class="container" id="main">
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

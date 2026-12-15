@@ -1,0 +1,8 @@
+id: local_qwen
+name: Local Qwen
+provider: ollama
+model: qwen2.5-coder:7b
+base_url: http://127.0.0.1:11434
+temperature: 0.2
+max_tokens: 2048
+timeout: 120

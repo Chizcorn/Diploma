@@ -1,0 +1,15 @@
+id: write_file
+name: Создание файла настроек
+description: Прочитайте requirements.txt и создайте settings.json с параметрами, описанными в техническом задании.
+inputs: [requirements.txt]
+constraints:
+  - Создайте корректный JSON-объект.
+  - Имена полей и типы значений должны соответствовать техническому заданию.
+tools: [list_files, read_file, write_file, parse_json]
+check:
+  type: file_json
+  path: settings.json
+  expected:
+    host: "127.0.0.1"
+    port: 8080
+    debug: false

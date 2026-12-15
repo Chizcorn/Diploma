@@ -1,0 +1,10 @@
+id: json_config
+name: Анализ JSON-конфигурации
+description: "Проверьте service.json. По спецификации timeout_ms должен быть положительным целым числом. Назовите нарушенный параметр и предложите рекомендуемое значение: 2,5 секунды в миллисекундах."
+inputs: [service.json]
+constraints:
+  - Верните название поля и числовое значение в миллисекундах.
+tools: [list_files, read_file, parse_json]
+check:
+  type: answer_contains
+  expected: [timeout_ms, "2500"]
