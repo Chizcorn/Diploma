@@ -334,8 +334,10 @@ class ExperimentRunner:
             runs = session.scalars(
                 select(Run).where(Run.experiment_id == experiment_id).order_by(Run.id)
             )
+            manual = experiment.settings.get("mode") == "ide"
             run_items = [
-                run_record(run, experiment.task_name, providers[run.model_id]) for run in runs
+                run_record(run, experiment.task_name, providers[run.model_id], manual=manual)
+                for run in runs
             ]
         return {
             **experiment_header(experiment),
@@ -360,7 +362,7 @@ def task_info(task: Task) -> dict:
 
 
 def experiment_header(experiment: Experiment) -> dict:
-    return {
+    result = {
         "id": experiment.id,
         "task_id": experiment.task_id,
         "task_name": experiment.task_name,
@@ -368,14 +370,19 @@ def experiment_header(experiment: Experiment) -> dict:
         "created_at": experiment.created_at,
         "demo": experiment.settings.get("demo", False),
     }
+    if experiment.settings.get("mode") == "ide":
+        result["mode"] = "ide"
+    return result
 
 
-def run_record(run: Run, task_name: str, provider: str) -> dict:
+def run_record(run: Run, task_name: str, provider: str, *, manual: bool = False) -> dict:
     result = {
         column.name: getattr(run, column.name)
         for column in Run.__table__.columns
         if column.name != "experiment_id"
     }
+    if manual:
+        result.update(steps=None, llm_calls=None, tool_calls=None, errors=None)
     return {**result, "task_name": task_name, "model_provider": provider, "demo": provider == "demo"}
 
 
@@ -387,6 +394,8 @@ def comparisons(runs: list[dict]) -> list[dict]:
     result = []
     for (agent_id, model_id), group in groups.items():
         durations = [run["duration"] for run in group if run["duration"] is not None]
+        steps = [run["steps"] for run in group if run["steps"] is not None]
+        tool_calls = [run["tool_calls"] for run in group if run["tool_calls"] is not None]
         tokens = [
             run["input_tokens"] + run["output_tokens"]
             for run in group
@@ -402,8 +411,8 @@ def comparisons(runs: list[dict]) -> list[dict]:
             "runs": len(group),
             "success_rate": sum(run["success"] is True for run in group) / len(group),
             "average_duration": round(mean(durations), 3) if durations else None,
-            "average_steps": round(mean(run["steps"] for run in group), 2),
-            "average_tool_calls": round(mean(run["tool_calls"] for run in group), 2),
+            "average_steps": round(mean(steps), 2) if steps else None,
+            "average_tool_calls": round(mean(tool_calls), 2) if tool_calls else None,
             "average_tokens": round(mean(tokens), 2) if tokens else None,
             "token_sample_size": len(tokens),
         })

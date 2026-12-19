@@ -1,6 +1,7 @@
 import { api, byId, element, emptyRow, jsonRequest, showMessage, showWarnings, strategies, toolNames } from "./common.js";
 
 const form = byId("experiment-form");
+const modeSelect = byId("experiment-mode");
 const taskSelect = byId("task-select");
 const historySelect = byId("history-select");
 const selectionRows = byId("selection-rows");
@@ -10,10 +11,20 @@ const log = byId("log-content");
 const message = byId("test-message");
 const startButton = byId("start-run");
 const stopButton = byId("stop-run");
+const ideRunSelect = byId("ide-run-select");
+const idePrompt = byId("ide-prompt");
+const ideWorkspace = byId("ide-workspace");
+const ideResultForm = byId("ide-result-form");
+const ideMessage = byId("ide-message");
+const prepareIdeButton = byId("prepare-ide-run");
+const saveIdeButton = byId("save-ide-result");
 
 const statusNames = {
     queued: "В очереди",
     running: "Выполняется",
+    awaiting_manual: "Ожидает ручных запусков",
+    awaiting_workspace: "Ожидает подготовки папки",
+    awaiting_result: "Ожидает результата",
     completed: "Завершён",
     cancelled: "Остановлен",
     failed: "Ошибка выполнения",
@@ -27,6 +38,7 @@ let tasks = [];
 let models = [];
 let selectedId = "";
 let activeIds = new Set();
+let pollingIds = new Set();
 let renderedHistory = "";
 let renderedExperimentId = "";
 let pollTimer;
@@ -35,6 +47,8 @@ let stopping = false;
 let viewRequest = 0;
 let renderedResults = "";
 let renderedComparison = "";
+let ideExperiment = null;
+let ideBusy = false;
 const expandedRuns = new Set();
 
 function dateText(value, formatter) {
@@ -75,10 +89,12 @@ function selectedAgents() {
 }
 
 function updateButtons() {
+    const manual = modeSelect.value === "ide";
     const selections = selectedAgents();
-    startButton.disabled = starting || !taskSelect.value || selections.length === 0;
+    startButton.disabled = starting || !taskSelect.value || (!manual && !selections.length);
+    startButton.textContent = manual ? "Создать сравнение" : "Запустить тестирование";
     stopButton.disabled = stopping || !activeIds.has(selectedId);
-    byId("demo-note").hidden = !selections.some((selection) => {
+    byId("demo-note").hidden = manual || !selections.some((selection) => {
         const id = selection.model_id || selection.defaultModel;
         return models.some((model) => model.id === id && model.provider === "demo");
     });
@@ -122,16 +138,19 @@ function experimentLabel(experiment) {
     const time = dateText(experiment.created_at, timeFormat);
     const day = dateText(experiment.created_at, dateFormat);
     const status = statusNames[experiment.status] ?? experiment.status;
-    return `№${experiment.id} · ${experiment.task_name} · ${status}${day ? ` · ${day} ${time}` : ""}`;
+    const mode = experiment.mode === "ide" ? " · Cursor и Codex" : "";
+    return `№${experiment.id} · ${experiment.task_name}${mode} · ${status}${day ? ` · ${day} ${time}` : ""}`;
 }
 
 function isActive(experiment) {
-    return experiment && ["running", "queued"].includes(experiment.status);
+    return experiment && ["running", "queued", "awaiting_manual"].includes(experiment.status);
 }
 
 async function loadHistory() {
     const { items } = await api("/experiments");
     activeIds = new Set(items.filter(isActive).map((experiment) => String(experiment.id)));
+    pollingIds = new Set(items.filter((experiment) => isActive(experiment) && experiment.mode !== "ide")
+        .map((experiment) => String(experiment.id)));
     if (!selectedId) selectedId = activeIds.values().next().value || (items[0] ? String(items[0].id) : "");
     const options = items.length
         ? items.map((experiment) => new Option(experimentLabel(experiment), String(experiment.id)))
@@ -233,6 +252,101 @@ function renderComparison(comparison) {
     comparisonRows.replaceChildren(...rows);
 }
 
+function updateMode() {
+    const manual = modeSelect.value === "ide";
+    form.classList.toggle("ide-mode", manual);
+    for (const option of form.querySelectorAll("[data-builtin-option]")) {
+        option.hidden = manual;
+        const input = option.querySelector('input[type="number"]');
+        if (input) input.disabled = manual;
+    }
+    byId("ide-options").hidden = !manual;
+    updateButtons();
+}
+
+function selectedIdeRun() {
+    return ideExperiment?.runs.find((run) => String(run.id) === ideRunSelect.value);
+}
+
+function renderIdeRun() {
+    const run = selectedIdeRun();
+    const active = isActive(ideExperiment);
+    const workspace = run?.workspace ?? "";
+    ideWorkspace.value = workspace;
+    byId("ide-workspace-label").hidden = !workspace;
+    byId("copy-ide-workspace").hidden = !workspace;
+    prepareIdeButton.hidden = !active || run?.status !== "awaiting_workspace";
+    prepareIdeButton.disabled = ideBusy;
+    ideResultForm.hidden = !active || run?.status !== "awaiting_result";
+    saveIdeButton.disabled = ideBusy;
+    const answer = ideResultForm.elements.answer;
+    answer.required = Boolean(ideExperiment?.settings?.answer_required);
+    answer.placeholder = answer.required ? "Вставьте ответ агента" : "Для задачи с проверкой файлов можно оставить пустым";
+    byId("ide-run-status").textContent = run ? statusNames[run.status] ?? run.status : "";
+}
+
+function renderIdeExperiment(experiment) {
+    const section = byId("ide-experiment");
+    section.hidden = experiment?.mode !== "ide";
+    if (section.hidden) {
+        ideExperiment = null;
+        return;
+    }
+    const switched = ideExperiment?.id !== experiment.id;
+    const previous = switched ? "" : ideRunSelect.value;
+    ideExperiment = experiment;
+    idePrompt.value = experiment.settings?.prompt ?? "";
+    ideRunSelect.replaceChildren(...experiment.runs.map((run) => new Option(
+        `${run.agent_name} · повтор ${run.repetition} · ${statusNames[run.status] ?? run.status}`, String(run.id),
+    )));
+    const firstPending = experiment.runs.find((run) =>
+        ["awaiting_workspace", "awaiting_result"].includes(run.status));
+    ideRunSelect.value = previous || String((firstPending ?? experiment.runs[0])?.id ?? "");
+    if (switched) {
+        ideResultForm.reset();
+        showMessage(ideMessage, "");
+    }
+    renderIdeRun();
+}
+
+async function copyField(field, successMessage) {
+    try {
+        await navigator.clipboard.writeText(field.value);
+        showMessage(ideMessage, successMessage);
+    } catch {
+        field.focus();
+        field.select();
+        showMessage(ideMessage, "Текст выделен. Нажмите Ctrl+C, чтобы скопировать.");
+    }
+}
+
+async function submitIdeRun(action, options) {
+    const run = selectedIdeRun();
+    if (!run || ideBusy) return;
+    const experimentId = String(ideExperiment.id);
+    const endpoint = `/ide-comparisons/${experimentId}/runs/${run.id}/${action}`;
+    ideBusy = true;
+    renderIdeRun();
+    showMessage(ideMessage, "");
+    try {
+        await api(endpoint, options);
+        if (selectedId === experimentId && selectedIdeRun()?.id === run.id && action === "finish") {
+            ideResultForm.reset();
+            ideRunSelect.value = "";
+        }
+        await loadHistory();
+        await loadView();
+        if (selectedId === experimentId) {
+            showMessage(ideMessage, action === "finish" ? "Результат проверен и сохранён." : "Папка подготовлена.");
+        }
+    } catch (error) {
+        if (selectedId === experimentId) showMessage(ideMessage, error.message, true);
+    } finally {
+        ideBusy = false;
+        renderIdeRun();
+    }
+}
+
 function renderExperiment(experiment) {
     const experimentId = experiment ? String(experiment.id) : "";
     const switched = experimentId !== renderedExperimentId;
@@ -260,6 +374,7 @@ function renderExperiment(experiment) {
         byId("csv-export").href = `${exportPath}?format=csv`;
         byId("json-export").href = `${exportPath}?format=json`;
     }
+    renderIdeExperiment(experiment);
     renderResults(experiment?.runs ?? []);
     renderComparison(experiment?.comparison ?? []);
 }
@@ -274,6 +389,8 @@ async function loadView() {
     if (currentRequest !== viewRequest) return;
     if (isActive(experiment)) activeIds.add(selectedId);
     else activeIds.delete(selectedId);
+    if (isActive(experiment) && experiment.mode !== "ide") pollingIds.add(selectedId);
+    else pollingIds.delete(selectedId);
     const currentOption = historySelect.selectedOptions[0];
     if (currentOption?.value === selectedId) currentOption.textContent = experimentLabel(experiment);
     updateButtons();
@@ -282,14 +399,14 @@ async function loadView() {
 
 function schedulePoll() {
     clearTimeout(pollTimer);
-    if (activeIds.size) pollTimer = setTimeout(poll, 800);
+    if (pollingIds.size) pollTimer = setTimeout(poll, 800);
 }
 
 async function poll() {
-    const viewedActive = activeIds.has(selectedId);
+    const viewedActive = pollingIds.has(selectedId);
     try {
         await loadHistory();
-        if (viewedActive || activeIds.has(selectedId)) await loadView();
+        if (viewedActive || pollingIds.has(selectedId)) await loadView();
     } catch (error) {
         showMessage(message, error.message, true);
     } finally {
@@ -299,26 +416,34 @@ async function poll() {
 
 form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const manual = modeSelect.value === "ide";
     const selections = selectedAgents().map(({ agent_id, model_id }) => ({ agent_id, model_id }));
-    if (!selections.length || starting) return;
+    if ((!manual && !selections.length) || starting) return;
     const values = form.elements;
     const options = {
         task_id: taskSelect.value,
-        selections,
         repeats: values.repeats.valueAsNumber,
+    };
+    Object.assign(options, manual ? {
+        cursor_model: values.cursor_model.value.trim() || null,
+        codex_model: values.codex_model.value.trim() || null,
+    } : {
+        selections,
         max_steps: values.max_steps.value ? values.max_steps.valueAsNumber : null,
         timeout: values.timeout.value ? values.timeout.valueAsNumber : null,
-    };
+    });
     starting = true;
     updateButtons();
     showMessage(message, "");
     try {
-        const experiment = await api("/experiments", jsonRequest("POST", options));
+        const endpoint = manual ? "/ide-comparisons" : "/experiments";
+        const experiment = await api(endpoint, jsonRequest("POST", options));
         selectedId = String(experiment.id);
         activeIds.add(selectedId);
         expandedRuns.clear();
         await loadHistory();
         await loadView();
+        if (manual) ideRunSelect.focus();
     } catch (error) {
         showMessage(message, error.message, true);
     } finally {
@@ -326,6 +451,27 @@ form.addEventListener("submit", async (event) => {
         updateButtons();
         schedulePoll();
     }
+});
+
+modeSelect.addEventListener("change", updateMode);
+
+ideRunSelect.addEventListener("change", () => {
+    ideResultForm.reset();
+    showMessage(ideMessage, "");
+    renderIdeRun();
+});
+
+byId("copy-ide-prompt").addEventListener("click", () => copyField(idePrompt, "Задание скопировано."));
+byId("copy-ide-workspace").addEventListener("click", () => copyField(ideWorkspace, "Путь скопирован."));
+prepareIdeButton.addEventListener("click", () => submitIdeRun("prepare", { method: "POST" }));
+
+ideResultForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const { answer, duration } = ideResultForm.elements;
+    submitIdeRun("finish", jsonRequest("POST", {
+        answer: answer.value,
+        duration: duration.value ? duration.valueAsNumber : null,
+    }));
 });
 
 stopButton.addEventListener("click", async () => {
@@ -386,7 +532,7 @@ async function loadSetup() {
         historySelect.replaceChildren(new Option("Не удалось загрузить историю", ""));
         showMessage(message, historyResponse.reason.message, true);
     }
-    updateButtons();
+    updateMode();
     try {
         await loadView();
     } catch (error) {

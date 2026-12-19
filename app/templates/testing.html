@@ -7,6 +7,12 @@
 <section aria-labelledby="setup-heading">
     <h2 id="setup-heading">Параметры эксперимента</h2>
     <form id="experiment-form" class="editor">
+        <label class="experiment-mode">Режим
+            <select id="experiment-mode">
+                <option value="builtin">Встроенные агенты</option>
+                <option value="ide">Cursor Agent и расширение Codex</option>
+            </select>
+        </label>
         <div class="form-grid test-grid">
             <label>Тестовое задание
                 <select name="task_id" id="task-select" required><option value="">Загрузка…</option></select>
@@ -14,10 +20,10 @@
             <label>Повторения
                 <input name="repeats" type="number" min="1" max="10" value="1" required>
             </label>
-            <label>Максимум шагов
+            <label data-builtin-option>Максимум шагов
                 <input name="max_steps" type="number" min="1" max="100" placeholder="Из настроек агента">
             </label>
-            <label>Тайм-аут запуска, с
+            <label data-builtin-option>Тайм-аут запуска, с
                 <input name="timeout" type="number" min="1" max="3600" placeholder="Из настроек агента">
             </label>
         </div>
@@ -28,12 +34,23 @@
                 <dl id="task-details-list"></dl>
             </details>
         </div>
-        <div class="table-scroll selection-table">
+        <div class="table-scroll selection-table" data-builtin-option>
             <table>
                 <caption class="sr-only">Агенты для запуска</caption>
                 <thead><tr><th class="select-col" scope="col">Выбор</th><th scope="col">Агент</th><th scope="col">Стратегия</th><th scope="col">Модель для эксперимента</th></tr></thead>
                 <tbody id="selection-rows"><tr><td colspan="4">Загрузка…</td></tr></tbody>
             </table>
+        </div>
+        <div id="ide-options" hidden>
+            <div class="form-grid ide-grid">
+                <label>Модель в Cursor Agent
+                    <input name="cursor_model" type="text" maxlength="120" placeholder="Как указано в редакторе">
+                </label>
+                <label>Модель в расширении Codex
+                    <input name="codex_model" type="text" maxlength="120" placeholder="Как указано в расширении">
+                </label>
+            </div>
+            <p class="hint">Запуски выполняются вручную в Cursor. Стенд готовит отдельные папки и проверяет сохранённые результаты.</p>
         </div>
         <p id="demo-note" class="hint" hidden>Выбрана демонстрационная модель со сценарными ответами. Её результаты подходят для проверки стенда.</p>
         <div class="actions">
@@ -54,6 +71,45 @@
     </div>
     <p id="experiment-status" class="run-status" role="status" hidden></p>
     <pre id="log-content" class="log" tabindex="0" aria-label="События выполнения">Выберите эксперимент из истории или запустите новый.</pre>
+</section>
+
+<section id="ide-experiment" aria-labelledby="ide-heading" hidden>
+    <h2 id="ide-heading">Сравнение в Cursor</h2>
+    <div class="editor">
+        <label for="ide-prompt">Общий текст задания</label>
+        <textarea id="ide-prompt" rows="6" readonly></textarea>
+        <div class="actions">
+            <button type="button" id="copy-ide-prompt">Скопировать задание</button>
+        </div>
+        <p class="hint">Откройте папку выбранного запуска в Cursor и отправьте задание в новый чат. Для Cursor Agent используйте встроенную панель, для Codex — панель расширения. Сохраните изменения файлов перед отправкой результата на проверку.</p>
+        <div class="form-grid ide-grid ide-fields">
+            <label>Запуск
+                <select id="ide-run-select"></select>
+            </label>
+            <label id="ide-workspace-label" hidden>Папка запуска
+                <input id="ide-workspace" type="text" readonly>
+            </label>
+        </div>
+        <div class="actions">
+            <button type="button" id="prepare-ide-run" hidden>Подготовить папку</button>
+            <button type="button" id="copy-ide-workspace" hidden>Скопировать путь</button>
+        </div>
+        <p class="hint" id="ide-run-status"></p>
+        <form id="ide-result-form" class="ide-fields" hidden>
+            <label for="ide-answer">Итоговый ответ из Cursor</label>
+            <textarea name="answer" id="ide-answer" rows="5" maxlength="65536"></textarea>
+            <div class="form-grid ide-grid ide-fields">
+                <label>Время выполнения, с (необязательно)
+                    <input name="duration" type="number" min="0" max="86400" step="any" placeholder="От отправки задания до завершения">
+                </label>
+            </div>
+            <p class="hint">Время вводится вручную. Шаги, вызовы инструментов и токены отображаются как «н/д».</p>
+            <div class="actions ide-fields">
+                <button type="submit" class="primary" id="save-ide-result">Проверить и сохранить результат</button>
+            </div>
+        </form>
+        <p id="ide-message" class="message" role="status" hidden></p>
+    </div>
 </section>
 
 <section aria-labelledby="results-heading">

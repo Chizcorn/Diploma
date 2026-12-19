@@ -1,4 +1,6 @@
+import hashlib
 import json
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from .config import ConfigError, MAX_CONFIG_BYTES, dump_config, parse_config
 from .config_store import SCHEMAS, ConfigurationStore, StoreError
 from .database import create_database
 from .experiments import ExperimentRequest, ExperimentRunner, csv_export, task_info
+from .ide_comparisons import IDEComparisonRequest, IDEComparisons, IDEResultRequest
 from .providers import ProviderError, make_provider
 from .task_tools import TaskError, TaskRegistry
 
@@ -25,6 +28,11 @@ APP_ROOT = Path(__file__).resolve().parent
 
 def create_app(root: Path = PROJECT_ROOT, data_dir: Path | None = None) -> FastAPI:
     data = data_dir if data_dir is not None else root / "data"
+    ide_work_root = data / "work"
+    if data_dir is None:
+        profile = Path(os.environ["LOCALAPPDATA"]) if os.environ.get("LOCALAPPDATA") else Path.home()
+        project_id = hashlib.sha256(os.fsencode(data.resolve())).hexdigest()[:16]
+        ide_work_root = profile / "AgentBench" / "workspaces" / project_id
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -40,6 +48,7 @@ def create_app(root: Path = PROJECT_ROOT, data_dir: Path | None = None) -> FastA
             application.state.tasks = tasks
             application.state.agents = agents
             application.state.runner = runner
+            application.state.ide = IDEComparisons(sessions, tasks, ide_work_root)
             await runner.start()
             try:
                 yield
@@ -84,6 +93,8 @@ def create_app(root: Path = PROJECT_ROOT, data_dir: Path | None = None) -> FastA
             "max_steps": "число шагов (от 1 до 100)",
             "file": "файл",
             "format": "формат экспорта",
+            "answer": "итоговый ответ",
+            "duration": "длительность (от 0 до 86400 секунд)",
         }
         issues = []
         for error in exc.errors():
@@ -143,11 +154,32 @@ def create_app(root: Path = PROJECT_ROOT, data_dir: Path | None = None) -> FastA
 
     @application.get("/api/experiments/{experiment_id}")
     async def experiment(experiment_id: int, after: int = Query(default=0, ge=0)):
-        return state.runner.detail(experiment_id, after)
+        detail = state.runner.detail(experiment_id, after)
+        return state.ide.add_workspaces(detail) if detail.get("mode") == "ide" else detail
 
     @application.post("/api/experiments/{experiment_id}/stop")
     async def stop(experiment_id: int):
-        return {"status": state.runner.stop(experiment_id)}
+        status = state.runner.stop(experiment_id)
+        if status == "awaiting_manual":
+            status = state.ide.stop(experiment_id)
+        return {"status": status}
+
+    @application.post("/api/ide-comparisons", status_code=201)
+    async def create_ide_comparison(payload: IDEComparisonRequest):
+        try:
+            task = state.tasks.get(payload.task_id)
+        except TaskError:
+            raise StoreError("Задача не найдена.", 404) from None
+        return {"id": state.ide.create(task, payload)}
+
+    @application.post("/api/ide-comparisons/{experiment_id}/runs/{run_id}/prepare")
+    async def prepare_ide_run(experiment_id: int, run_id: int):
+        return {"workspace": str(state.ide.prepare(experiment_id, run_id))}
+
+    @application.post("/api/ide-comparisons/{experiment_id}/runs/{run_id}/finish")
+    async def finish_ide_run(experiment_id: int, run_id: int, payload: IDEResultRequest):
+        state.ide.finish(experiment_id, run_id, payload)
+        return {"id": run_id}
 
     @application.get("/api/experiments/{experiment_id}/export")
     async def result_export(experiment_id: int, format: str = "csv"):
