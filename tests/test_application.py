@@ -5,6 +5,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -250,3 +251,170 @@ def test_step_limit_and_independent_failure(client):
     run = wait_for_experiment(client, experiment_id)["runs"][0]
     assert run["status"] == "completed" and not run["success"]
     assert run["errors"] == 1 and run["evaluation"]
+
+
+def start_ide_comparison(client, task_id, **options):
+    response = client.post("/api/ide-comparisons", json={"task_id": task_id, **options})
+    assert response.is_success, response.text
+    experiment_id = response.json()["id"]
+    detail = client.get(f"/api/experiments/{experiment_id}").json()
+    return experiment_id, detail
+
+
+def prepare_ide_run(client, experiment_id, run_id):
+    response = client.post(f"/api/ide-comparisons/{experiment_id}/runs/{run_id}/prepare")
+    assert response.is_success, response.text
+    workspace = Path(response.json()["workspace"])
+    assert workspace.is_absolute() and workspace.is_dir()
+    return workspace
+
+
+def finish_ide_run(client, experiment_id, run_id, answer, duration=None):
+    return client.post(
+        f"/api/ide-comparisons/{experiment_id}/runs/{run_id}/finish",
+        json={"answer": answer, "duration": duration},
+    )
+
+
+def test_ide_comparison_scores_answers_and_exports_without_a_model_call(client, monkeypatch):
+    def unexpected_provider(_config):
+        pytest.fail("An IDE comparison must not call a model provider")
+
+    monkeypatch.setattr("app.experiments.make_provider", unexpected_provider)
+    experiment_id, detail = start_ide_comparison(
+        client, "cross_file", repeats=2,
+        cursor_model="Cursor visible model", codex_model="Codex visible model",
+    )
+    assert detail["mode"] == "ide" and detail["status"] == "awaiting_manual"
+    assert detail["settings"]["answer_required"] is True
+    prompt = detail["settings"]["prompt"]
+    assert "рабочий каталог выгрузки" in prompt
+    assert "/srv/reports/daily" not in prompt and "retention_days=14" not in prompt
+    assert detail["comparison"] == []
+
+    runs = detail["runs"]
+    assert len({run["agent_id"] for run in runs}) == 2
+    assert {(run["model_name"], run["repetition"]) for run in runs} == {
+        (name, repetition)
+        for name in ("Cursor visible model", "Codex visible model")
+        for repetition in (1, 2)
+    }
+    assert all(run["status"] == "awaiting_workspace" for run in runs)
+    assert finish_ide_run(client, experiment_id, runs[0]["id"], "before preparation").is_client_error
+
+    outcomes = {
+        ("Cursor visible model", 1): False, ("Cursor visible model", 2): True,
+        ("Codex visible model", 1): True, ("Codex visible model", 2): True,
+    }
+    isolated_workspaces = set()
+    for run in runs:
+        run_id = run["id"]
+        workspace = prepare_ide_run(client, experiment_id, run_id)
+        assert workspace not in isolated_workspaces and not (workspace / "local-note.txt").exists()
+        isolated_workspaces.add(workspace)
+        copied_files = {
+            file.relative_to(workspace).as_posix()
+            for file in workspace.rglob("*")
+            if file.is_file()
+        }
+        assert copied_files == {"app/dev.ini", "app/production.ini", "docs/operations.txt"}
+        (workspace / "local-note.txt").write_text("one IDE run", encoding="utf-8")
+        assert prepare_ide_run(client, experiment_id, run_id) == workspace
+        assert (workspace / "local-note.txt").exists()
+
+        pending = client.get(f"/api/experiments/{experiment_id}").json()
+        prepared = next(item for item in pending["runs"] if item["id"] == run_id)
+        assert prepared["status"] == "awaiting_result" and Path(prepared["workspace"]) == workspace
+        assert finish_ide_run(client, experiment_id, run_id, " ").is_client_error
+
+        passed = outcomes[run["model_name"], run["repetition"]]
+        answer = (
+            '{"export_dir":"/srv/reports/daily","retention_days":14}' if passed
+            else "retention_days=14"
+        )
+        duration = 6.25 if run["model_name"] == "Cursor visible model" else None
+        response = finish_ide_run(client, experiment_id, run_id, answer, duration)
+        assert response.is_success, response.text
+
+    detail = client.get(f"/api/experiments/{experiment_id}").json()
+    assert detail["status"] == "completed"
+    for run in detail["runs"]:
+        assert run["status"] == "completed"
+        assert run["success"] is outcomes[run["model_name"], run["repetition"]]
+        assert run["evaluation"]
+        assert all(run[metric] is None for metric in (
+            "steps", "llm_calls", "tool_calls", "input_tokens", "output_tokens",
+        ))
+    by_model = {row["model_name"]: row for row in detail["comparison"]}
+    assert by_model["Cursor visible model"]["success_rate"] == 0.5
+    assert by_model["Cursor visible model"]["average_duration"] == 6.25
+    assert by_model["Codex visible model"]["success_rate"] == 1
+    assert by_model["Codex visible model"]["average_duration"] is None
+    assert all(row["average_tokens"] is None for row in by_model.values())
+
+    export = client.get(f"/api/experiments/{experiment_id}/export?format=json").json()
+    assert all("workspace" not in run for run in export["runs"])
+    assert export == {
+        **detail,
+        "runs": [{key: value for key, value in run.items() if key != "workspace"}
+                 for run in detail["runs"]],
+    }
+    export = client.get(f"/api/experiments/{experiment_id}/export?format=csv")
+    records = list(csv.DictReader(io.StringIO(export.content.decode("utf-8-sig"))))
+    assert len(records) == 4 and {row["Модель"] for row in records} == set(by_model)
+    assert all(row["Входные токены"] == "" and row["Вызовы инструментов"] == "" for row in records)
+
+
+def test_ide_artifact_evaluation_is_scoped_to_the_prepared_workspace(client):
+    experiment_id, detail = start_ide_comparison(client, "write_file", repeats=1)
+    assert detail["settings"]["answer_required"] is False
+    first, second = detail["runs"]
+    foreign_id, _ = start_ide_comparison(client, "write_file", repeats=1)
+    foreign = client.post(f"/api/ide-comparisons/{foreign_id}/runs/{first['id']}/prepare")
+    assert foreign.status_code == 404
+
+    first_workspace = prepare_ide_run(client, experiment_id, first["id"])
+    second_workspace = prepare_ide_run(client, experiment_id, second["id"])
+    for workspace in (first_workspace, second_workspace):
+        assert [file.name for file in workspace.iterdir()] == ["requirements.txt"]
+    (first_workspace / "settings.json").write_text(
+        '{"host":"127.0.0.1","port":8080,"debug":false}', encoding="utf-8",
+    )
+    assert not (second_workspace / "settings.json").exists()
+    redirected = client.post(
+        f"/api/ide-comparisons/{experiment_id}/runs/{second['id']}/finish",
+        json={"answer": "", "workspace": str(first_workspace)},
+    )
+    assert redirected.status_code == 422
+    assert finish_ide_run(client, experiment_id, first["id"], "", -1).status_code == 422
+    response = finish_ide_run(client, experiment_id, first["id"], "")
+    assert response.is_success, response.text
+    response = finish_ide_run(client, experiment_id, second["id"], "Файл создан.")
+    assert response.is_success, response.text
+
+    detail = client.get(f"/api/experiments/{experiment_id}").json()
+    assert detail["status"] == "completed"
+    assert [run["success"] for run in detail["runs"]] == [True, False]
+
+
+def test_ide_comparison_resumes_after_restart_and_stops_pending_runs(tmp_path):
+    with TestClient(create_app(data_dir=tmp_path), base_url="http://127.0.0.1") as session:
+        experiment_id, detail = start_ide_comparison(session, "cross_file", repeats=2)
+        finished, prepared, *_ = detail["runs"]
+        prepare_ide_run(session, experiment_id, finished["id"])
+        workspace = prepare_ide_run(session, experiment_id, prepared["id"])
+        response = finish_ide_run(
+            session, experiment_id, finished["id"], "/srv/reports/daily\nretention_days = 14"
+        )
+        assert response.is_success, response.text
+
+    with TestClient(create_app(data_dir=tmp_path), base_url="http://127.0.0.1") as session:
+        detail = session.get(f"/api/experiments/{experiment_id}").json()
+        assert detail["status"] == "awaiting_manual"
+        assert prepare_ide_run(session, experiment_id, prepared["id"]) == workspace
+        assert session.post(f"/api/experiments/{experiment_id}/stop").json()["status"] == "cancelled"
+        detail = session.get(f"/api/experiments/{experiment_id}").json()
+        assert detail["status"] == "cancelled"
+        assert detail["runs"][0]["status"] == "completed" and detail["runs"][0]["success"] is True
+        assert all(run["status"] == "cancelled" and run["success"] is None for run in detail["runs"][1:])
+        assert finish_ide_run(session, experiment_id, prepared["id"], "late answer").is_client_error
