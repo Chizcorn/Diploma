@@ -253,11 +253,11 @@ class DemoStep:
 _DEMO_SCENARIOS = {
     "logs": (
         (DemoStep("Прочитать журнал приложения", "read_file", {"path": "app.log"}),),
-        "ConnectionRefusedError на порту 5432.",
+        "error=ConnectionRefusedError, port=5432",
     ),
     "json_config": (
         (DemoStep("Проверить поля конфигурации", "parse_json", {"path": "service.json"}),),
-        "timeout_ms: 2500",
+        "parameter=timeout_ms, observed_value=-200, recommended_value=2500",
     ),
     "cross_file": (
         (

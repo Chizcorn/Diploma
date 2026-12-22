@@ -94,6 +94,7 @@ def create_app(root: Path = PROJECT_ROOT, data_dir: Path | None = None) -> FastA
             "file": "файл",
             "format": "формат экспорта",
             "answer": "итоговый ответ",
+            "failure_reason": "причина неуспеха",
             "duration": "длительность (от 0 до 86400 секунд)",
         }
         issues = []

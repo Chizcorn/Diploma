@@ -139,7 +139,7 @@ def compatible_server():
             elif "TOOL_RESULT" not in content:
                 reply = '{"tool":"parse_json","args":{"path":"service.json"}}'
             else:
-                reply = '{"final":"=timeout_ms: 2500"}'
+                reply = '{"final":"=parameter=timeout_ms, observed_value=-200, recommended_value=2500"}'
             data = json.dumps({
                 "choices": [{"message": {"content": reply}}],
                 "usage": {"prompt_tokens": 15, "completion_tokens": 5},
@@ -190,7 +190,7 @@ def test_live_http_model_check_and_override(client, monkeypatch, compatible_serv
     assert all(header == f"Bearer {secret}" for _, header, _ in calls)
     assert secret not in json.dumps(detail)
     download = client.get(f"/api/experiments/{experiment_id}/export?format=csv")
-    assert "'=timeout_ms: 2500" in download.text
+    assert "'=parameter=timeout_ms" in download.text
     assert client.put("/api/models/test_http", json=config).json()["status"] == "unchecked"
     monkeypatch.delenv("AGENTBENCH_FAKE_KEY")
     assert client.post("/api/models/test_http/check").json()["status"] == "unavailable"
@@ -274,6 +274,41 @@ def finish_ide_run(client, experiment_id, run_id, answer, duration=None):
         f"/api/ide-comparisons/{experiment_id}/runs/{run_id}/finish",
         json={"answer": answer, "duration": duration},
     )
+
+
+def test_ide_comparison_records_panel_failure_without_an_answer(client):
+    experiment_id, detail = start_ide_comparison(client, "cross_file", repeats=2)
+    failed, successful, *pending = detail["runs"]
+
+    def endpoint(run, action):
+        return f"/api/ide-comparisons/{experiment_id}/runs/{run['id']}/{action}"
+
+    failure = {"failure_reason": "Истёк предел времени", "duration": 120}
+    assert client.post(endpoint(failed, "finish"), json=failure).status_code == 409
+    for run in (failed, successful):
+        assert client.post(endpoint(run, "prepare")).status_code == 200
+    assert client.post(endpoint(failed, "finish"), json={"failure_reason": " "}).status_code == 422
+    assert client.post(endpoint(failed, "finish"), json={**failure, "answer": "Итог"}).status_code == 422
+    assert client.post(endpoint(failed, "finish"), json=failure).status_code == 200
+    assert client.post(endpoint(failed, "finish"), json=failure).status_code == 200
+    assert client.post(endpoint(failed, "finish"), json={**failure, "duration": 121}).status_code == 409
+    assert finish_ide_run(
+        client, experiment_id, successful["id"], "export_dir=/srv/reports/daily\nretention_days=14"
+    ).status_code == 200
+    assert client.post(f"/api/experiments/{experiment_id}/stop").status_code == 200
+
+    saved = client.get(f"/api/experiments/{experiment_id}").json()
+    by_id = {run["id"]: run for run in saved["runs"]}
+    assert by_id[failed["id"]]["status"] == "failed"
+    assert by_id[failed["id"]]["success"] is False
+    assert by_id[failed["id"]]["duration"] == 120
+    assert by_id[failed["id"]]["answer"] is None
+    assert by_id[failed["id"]]["evaluation"] is None
+    assert all(by_id[run["id"]]["status"] == "cancelled" for run in pending)
+    assert sum("Истёк предел времени" in event["message"] for event in saved["logs"]) == 1
+    assert {row["agent_id"]: row["success_rate"] for row in saved["comparison"]} == {
+        failed["agent_id"]: 0.0, successful["agent_id"]: 1.0,
+    }
 
 
 def test_ide_comparison_scores_answers_and_exports_without_a_model_call(client, monkeypatch):

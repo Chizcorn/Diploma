@@ -24,6 +24,7 @@ class IDEResultRequest(BaseModel):
 
     answer: str = Field(default="", max_length=65_536)
     duration: float | None = Field(default=None, ge=0, le=86400)
+    failure_reason: str | None = Field(default=None, min_length=1, max_length=500)
 
 
 class IDEComparisons:
@@ -110,29 +111,42 @@ class IDEComparisons:
 
     def finish(self, experiment_id: int, run_id: int, request: IDEResultRequest) -> None:
         answer = request.answer.strip()
+        failure = request.failure_reason.strip() if request.failure_reason is not None else None
+        if failure is not None and (not failure or answer):
+            raise StoreError("Для неуспеха укажите причину и оставьте итоговый ответ пустым.", 422)
+        status = "completed" if failure is None else "failed"
+        reason = "Результат внесён вручную из IDE." if failure is None else f"Панель IDE не выдала результат: {failure}"
         with self.sessions.begin() as session:
             experiment, run = self._run(session, experiment_id, run_id)
-            if run.status == "completed" and run.answer == answer and run.duration == request.duration:
+            if (
+                run.status == status and run.answer == (answer if failure is None else None)
+                and run.duration == request.duration and run.reason == reason
+            ):
                 return
             if run.status != "awaiting_result":
                 raise StoreError("Результат можно добавить после подготовки рабочей папки.", 409)
             task = self._task(experiment)
-            workspace = self._workspace(run_id)
-            if not workspace.is_dir():
-                raise StoreError("Рабочая папка запуска отсутствует.", 409)
-            if experiment.settings["answer_required"] and not answer:
-                raise StoreError("Для этой задачи нужен итоговый ответ агента.", 422)
-            evaluation = task.evaluate(workspace, answer)
-            run.status = "completed"
-            run.success = evaluation.success
+            if failure is None:
+                workspace = self._workspace(run_id)
+                if not workspace.is_dir():
+                    raise StoreError("Рабочая папка запуска отсутствует.", 409)
+                if experiment.settings["answer_required"] and not answer:
+                    raise StoreError("Для этой задачи нужен итоговый ответ агента.", 422)
+                evaluation = task.evaluate(workspace, answer)
+                run.success = evaluation.success
+                run.answer = answer
+                run.evaluation = evaluation.detail
+                verdict = "успешно" if evaluation.success else "неуспешно"
+                message = f"Проверка запуска №{run_id} — {verdict}. {evaluation.detail}"
+            else:
+                run.success = False
+                message = f"Неуспех запуска №{run_id}. {reason}"
+            run.status = status
             run.duration = request.duration
-            run.answer = answer
-            run.reason = "Результат внесён вручную из IDE."
-            run.evaluation = evaluation.detail
-            verdict = "успешно" if evaluation.success else "неуспешно"
-            self._log(session, experiment_id, f"Проверка запуска №{run_id} — {verdict}. {evaluation.detail}")
+            run.reason = reason
+            self._log(session, experiment_id, message)
             outstanding = session.scalar(select(Run.id).where(
-                Run.experiment_id == experiment_id, Run.status != "completed"
+                Run.experiment_id == experiment_id, Run.status.in_(("awaiting_workspace", "awaiting_result"))
             ).limit(1))
             if outstanding is None:
                 experiment.status = "completed"
@@ -144,7 +158,7 @@ class IDEComparisons:
             experiment = self._experiment(session, experiment_id)
             if experiment.status == "awaiting_manual":
                 unfinished = session.scalars(select(Run).where(
-                    Run.experiment_id == experiment_id, Run.status != "completed"
+                    Run.experiment_id == experiment_id, Run.status.in_(("awaiting_workspace", "awaiting_result"))
                 ))
                 for run in unfinished:
                     run.status = "cancelled"
@@ -156,7 +170,7 @@ class IDEComparisons:
 
     def add_workspaces(self, detail: dict) -> dict:
         for run in detail["runs"]:
-            if run["status"] in {"awaiting_result", "completed"}:
+            if run["status"] in {"awaiting_result", "completed", "failed"}:
                 run["workspace"] = str(self.work_root.absolute() / "ide" / f"run-{run['id']}")
         return detail
 

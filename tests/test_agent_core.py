@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 
 import pytest
 
@@ -50,6 +51,40 @@ def test_file_tools_reject_symbolic_links(tmp_path):
     with pytest.raises(TaskError, match="ссылк"):
         tools.call("write_file", {"path": "other/outside.txt", "content": "changed"})
     assert outside.read_text(encoding="utf-8") == "unchanged"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Проверка точки соединения NTFS выполняется в Windows.")
+def test_file_tools_reject_windows_junction(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    control = outside / "control.txt"
+    control.write_text("unchanged", encoding="utf-8")
+    link = workspace / "other"
+    subprocess.run(
+        [
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            "New-Item -ItemType Junction -Path $env:AGENTBENCH_TEST_JUNCTION_PATH "
+            "-Target $env:AGENTBENCH_TEST_JUNCTION_TARGET -ErrorAction Stop",
+        ],
+        env={
+            **os.environ,
+            "AGENTBENCH_TEST_JUNCTION_PATH": str(link),
+            "AGENTBENCH_TEST_JUNCTION_TARGET": str(outside),
+        },
+        check=True, capture_output=True,
+    )
+    try:
+        tools = FileTools(workspace, ["list_files", "read_file", "write_file"])
+        assert tools.call("list_files", {}) == []
+        with pytest.raises(TaskError, match="ссылк"):
+            tools.call("read_file", {"path": "other/control.txt"})
+        with pytest.raises(TaskError, match="ссылк"):
+            tools.call("write_file", {"path": "other/control.txt", "content": "changed"})
+        assert control.read_text(encoding="utf-8") == "unchanged"
+    finally:
+        link.rmdir()
 
 
 def test_file_tools_reject_hard_links(tmp_path):
@@ -135,6 +170,7 @@ def test_cross_file_checker_accepts_equivalent_answer_formats(tmp_path, answer):
         "export_dir=/srv/reports/daily-old, retention_days=14",
         "export_dir=/srv/reports/daily, retention_days=14, retention_days=13",
         "export_dir=/srv/reports/archive, справочный путь /srv/reports/daily, retention_days=14",
+        "Не используйте /srv/reports/daily\nretention_days=14",
         "retention_days=14",
         "export_dir=/srv/reports/daily",
         '{"export_dir": "/srv/reports/daily", "retention_days": 13}',
@@ -148,6 +184,35 @@ def test_cross_file_checker_rejects_missing_or_incorrect_values(tmp_path, answer
     task = TaskRegistry(TASKS_DIR).get("cross_file")
 
     assert not task.evaluate(tmp_path, answer).success
+
+
+@pytest.mark.parametrize(
+    ("task_id", "answer", "success"),
+    [
+        ("logs", '{"error": "ConnectionRefusedError", "port": 5432}', True),
+        ("logs", "Тип ошибки: ConnectionRefusedError, номер порта: 5432", True),
+        ("logs", "error = ConnectionRefusedError, port = 15432", False),
+        ("logs", "error=ConnectionRefusedError, port=5432, port=8080", False),
+        ("logs", "Ошибка: ConnectionRefusedError не возникла\nНомер порта: 5432", False),
+        ("logs", '{"error":"ConnectionRefusedError", "port":"5432"}', False),
+        ("json_config", '{"parameter":"timeout_ms","observed_value":-200,"recommended_value":2500}', True),
+        ("json_config", "parameter=timeout_ms; observed_value=-200; recommended_value=2500", True),
+        (
+            "json_config",
+            "Параметр timeout_ms в файле service.json имеет отрицательное значение (-200). "
+            "Рекомендуемое значение 2500 миллисекунд не было применено, так как параметр уже существует.",
+            True,
+        ),
+        ("json_config", '{"timeout_ms":2500}', False),
+        ("json_config", "parameter=timeout_ms; observed_value=-200; recommended_value=25000", False),
+        ("json_config", "parameter=timeout_ms; observed_value=200; recommended_value=2500", False),
+        ("json_config", '{"parameter":"timeout_ms","observed_value":-200.0,"recommended_value":2500}', False),
+    ],
+)
+def test_diagnostic_tasks_require_exact_reported_values(tmp_path, task_id, answer, success):
+    task = TaskRegistry(TASKS_DIR).get(task_id)
+
+    assert task.evaluate(tmp_path, answer).success is success
 
 
 @pytest.mark.parametrize("strategy", ["react", "plan_execute", "graph"])
@@ -182,7 +247,7 @@ def test_graph_recovery_and_partial_usage(tmp_path):
         {"tool": "read_file", "args": {"path": "missing.txt"}},
         {"retry": True},
         {"tool": "read_file", "args": {"path": "app.log"}},
-        {"final": "ConnectionRefusedError, 5432"},
+        {"final": "error=ConnectionRefusedError, port=5432"},
     ])
 
     class ScriptedProvider:
@@ -213,7 +278,7 @@ def test_invalid_workspace_path_recovery_or_early_stop(tmp_path, monkeypatch, st
         decisions.extend([
             {"tool": "list_files", "args": {}},
             {"tool": "read_file", "args": {"path": "app.log"}},
-            {"final": "ConnectionRefusedError, 5432"},
+            {"final": "error=ConnectionRefusedError, port=5432"},
         ])
     elif next_action == "repeat_search":
         decisions.append({"tool": "search_text", "args": {"query": "different query", "path": bad_path}})
@@ -318,7 +383,7 @@ def test_empty_search_reads_listed_evidence_once(tmp_path, strategy):
         {"tool": "list_files", "args": {}},
         {"tool": "search_text", "args": {"query": "first phrase absent from the log"}},
         {"tool": "search_text", "args": {"query": "second phrase absent from the log"}},
-        {"final": "ConnectionRefusedError, 5432"},
+        {"final": "error=ConnectionRefusedError, port=5432"},
     ]
     if strategy == "plan_execute":
         actions.insert(0, {"steps": ["Перечислить файлы", "Поиск первого признака", "Поиск второго признака"]})

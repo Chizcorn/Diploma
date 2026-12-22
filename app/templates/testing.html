@@ -96,8 +96,16 @@
         </div>
         <p class="hint" id="ide-run-status"></p>
         <form id="ide-result-form" class="ide-fields" hidden>
-            <label for="ide-answer">Итоговый ответ из Cursor</label>
-            <textarea name="answer" id="ide-answer" rows="5" maxlength="65536"></textarea>
+            <label id="ide-answer-field" for="ide-answer">Итоговый ответ из Cursor
+                <textarea name="answer" id="ide-answer" rows="5" maxlength="65536"></textarea>
+            </label>
+            <label for="ide-no-result">
+                <input id="ide-no-result" name="no_result" type="checkbox">
+                Панель не выдала результат
+            </label>
+            <label id="ide-failure-field" for="ide-failure" hidden>Причина неуспеха
+                <input id="ide-failure" name="failure_reason" type="text" maxlength="500" placeholder="Например, истёк лимит времени">
+            </label>
             <div class="form-grid ide-grid ide-fields">
                 <label>Время выполнения, с (необязательно)
                     <input name="duration" type="number" min="0" max="86400" step="any" placeholder="От отправки задания до завершения">

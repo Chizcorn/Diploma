@@ -279,8 +279,14 @@ function renderIdeRun() {
     prepareIdeButton.disabled = ideBusy;
     ideResultForm.hidden = !active || run?.status !== "awaiting_result";
     saveIdeButton.disabled = ideBusy;
-    const answer = ideResultForm.elements.answer;
-    answer.required = Boolean(ideExperiment?.settings?.answer_required);
+    const { answer, no_result, failure_reason } = ideResultForm.elements;
+    byId("ide-answer-field").hidden = no_result.checked;
+    byId("ide-failure-field").hidden = !no_result.checked;
+    answer.required = !no_result.checked && Boolean(ideExperiment?.settings?.answer_required);
+    answer.disabled = no_result.checked;
+    failure_reason.required = no_result.checked;
+    failure_reason.disabled = !no_result.checked;
+    saveIdeButton.textContent = no_result.checked ? "Зафиксировать неуспех" : "Проверить и сохранить результат";
     answer.placeholder = answer.required ? "Вставьте ответ агента" : "Для задачи с проверкой файлов можно оставить пустым";
     byId("ide-run-status").textContent = run ? statusNames[run.status] ?? run.status : "";
 }
@@ -320,7 +326,7 @@ async function copyField(field, successMessage) {
     }
 }
 
-async function submitIdeRun(action, options) {
+async function submitIdeRun(action, options, successMessage) {
     const run = selectedIdeRun();
     if (!run || ideBusy) return;
     const experimentId = String(ideExperiment.id);
@@ -337,7 +343,7 @@ async function submitIdeRun(action, options) {
         await loadHistory();
         await loadView();
         if (selectedId === experimentId) {
-            showMessage(ideMessage, action === "finish" ? "Результат проверен и сохранён." : "Папка подготовлена.");
+            showMessage(ideMessage, successMessage);
         }
     } catch (error) {
         if (selectedId === experimentId) showMessage(ideMessage, error.message, true);
@@ -463,15 +469,17 @@ ideRunSelect.addEventListener("change", () => {
 
 byId("copy-ide-prompt").addEventListener("click", () => copyField(idePrompt, "Задание скопировано."));
 byId("copy-ide-workspace").addEventListener("click", () => copyField(ideWorkspace, "Путь скопирован."));
-prepareIdeButton.addEventListener("click", () => submitIdeRun("prepare", { method: "POST" }));
+prepareIdeButton.addEventListener("click", () => submitIdeRun("prepare", { method: "POST" }, "Папка подготовлена."));
+ideResultForm.elements.no_result.addEventListener("change", renderIdeRun);
 
 ideResultForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    const { answer, duration } = ideResultForm.elements;
+    const { answer, duration, no_result, failure_reason } = ideResultForm.elements;
     submitIdeRun("finish", jsonRequest("POST", {
-        answer: answer.value,
+        answer: no_result.checked ? "" : answer.value,
+        failure_reason: no_result.checked ? failure_reason.value : null,
         duration: duration.value ? duration.valueAsNumber : null,
-    }));
+    }), no_result.checked ? "Неуспех сохранён." : "Результат проверен и сохранён.");
 });
 
 stopButton.addEventListener("click", async () => {

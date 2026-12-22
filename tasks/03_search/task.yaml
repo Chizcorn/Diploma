@@ -15,3 +15,8 @@ check:
     export_dir: /srv/reports/daily
     retention_days: 14
   allow_unkeyed: [export_dir]
+  text_aliases:
+    export_dir:
+      - Абсолютный путь из конфигурации
+      - Рабочий каталог выгрузки ежедневных отчётов
+      - Абсолютный путь к рабочему каталогу выгрузки ежедневных отчётов

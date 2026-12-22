@@ -4,9 +4,14 @@ description: Найдите в журнале запуска app.log тип ош
 inputs:
   - app.log
 constraints:
-  - Укажите точное имя ошибки и номер порта.
+  - Укажите точное имя ошибки в поле error и номер порта целым числом в поле port. Используйте JSON или присваивания через знак =.
   - Исходный журнал изменять нельзя.
 tools: [list_files, read_file, search_text]
 check:
-  type: answer_contains
-  expected: [ConnectionRefusedError, "5432"]
+  type: answer_fields
+  expected:
+    error: ConnectionRefusedError
+    port: 5432
+  text_aliases:
+    error: [Ошибка, Тип ошибки, "Ошибка, которая остановила сервис"]
+    port: [Порт, Номер порта, "Номер порта, на котором не удалось установить соединение"]

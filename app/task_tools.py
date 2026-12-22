@@ -18,7 +18,7 @@ MAX_FILE_BYTES = 256 * 1024
 MAX_SEARCH_MATCHES = 50
 RESERVED_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])", re.I)
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
-TEXT_FIELD_VALUE = r"""(?:"([^"\r\n]*)"|'([^'\r\n]*)'|`([^`\r\n]*)`|([^\s,;'"`(){}\[\]]+))"""
+TEXT_FIELD_VALUE = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;'"`(){}\[\]]+)"""
 
 
 class TaskError(ValueError):
@@ -213,6 +213,8 @@ class CheckConfig(BaseModel):
     path: str | None = None
     expected: Any
     allow_unkeyed: list[str] = Field(default_factory=list)
+    text_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    text_prefixes: dict[str, list[str]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_expected(self) -> "CheckConfig":
@@ -227,9 +229,20 @@ class CheckConfig(BaseModel):
                 raise ValueError("Задайте поля ответа с непустыми строковыми или целочисленными значениями.")
             if any(not isinstance(self.expected.get(name), str) for name in self.allow_unkeyed):
                 raise ValueError("Без имени поля можно проверять только заданные строковые значения.")
+            aliases = [
+                alias.casefold()
+                for names in (*self.text_aliases.values(), *self.text_prefixes.values())
+                for alias in names
+            ]
+            if (
+                (self.text_aliases.keys() | self.text_prefixes.keys()) - self.expected.keys()
+                or any(not alias.strip() or alias != alias.strip() for alias in aliases)
+                or len(set(aliases)) != len(aliases)
+            ):
+                raise ValueError("Задайте неповторяющиеся текстовые названия ожидаемых полей.")
             return self
-        if self.allow_unkeyed:
-            raise ValueError("allow_unkeyed применяется только при проверке полей ответа.")
+        if self.allow_unkeyed or self.text_aliases or self.text_prefixes:
+            raise ValueError("Текстовые варианты полей применяются только при проверке полей ответа.")
         if self.type == "answer_contains":
             if self.path is not None:
                 raise ValueError("Для проверки ответа путь не указывается.")
@@ -285,18 +298,28 @@ class Evaluation:
     detail: str
 
 
-def _matches_text_field(answer: str, name: str, expected: str | int, allow_unkeyed: bool) -> bool:
-    assignment = rf"(?<![\w.-])`?{re.escape(name)}`?\s*=\s*(?:{TEXT_FIELD_VALUE})?"
-    matches = re.findall(assignment, answer)
+def _matches_text_field(answer: str, name: str, expected: str | int, check: CheckConfig) -> bool:
+    labels = [rf"`?{re.escape(name)}`?", *(
+        rf"(?i:{re.escape(alias)})" for alias in check.text_aliases.get(name, [])
+    )]
+    value = rf"(?P<parenthesis>\()?(?P<value>{TEXT_FIELD_VALUE})(?(parenthesis)\))"
+    # Keep a malformed assignment in the matches so a second correct assignment cannot override it.
+    field_end = r"(?=[ \t]*(?:[,;\r\n]|[.!?](?:\s|$)|$))"
+    assignment = rf"(?<![\w.-])(?:{'|'.join(labels)})[ \t]*[:=][ \t]*(?:{value}{field_end})?"
+    matches = [match["value"] for match in re.finditer(assignment, answer)]
+    prefixes = check.text_prefixes.get(name, [])
+    if prefixes:
+        label = "|".join(re.escape(prefix) for prefix in prefixes)
+        phrase = rf"(?<![\w.-])(?:{label})[ \t]+(?:{value})?"
+        matches.extend(match["value"] for match in re.finditer(phrase, answer))
+    expected_text = str(expected)
+    quoted = {f"{quote}{expected_text}{quote}" for quote in ('"', "'", "`")}
+    allowed = {expected_text, f"{expected_text}.", *quoted}
     if matches:
-        expected_text = str(expected)
-        return all(
-            expected_text in match or match[-1] == f"{expected_text}."
-            for match in matches
-        )
-    if allow_unkeyed:
-        literal = rf"""(?<![\w./\\-]){re.escape(str(expected))}(?=[\s,;!?"'`)\]}}]|$|\.(?:\s|$))"""
-        return re.search(literal, answer) is not None
+        return all(match in allowed for match in matches)
+    if name in check.allow_unkeyed:
+        # A bare value can occupy a whole segment, but an incidental mention does not count.
+        return any(part.strip() in allowed for part in re.split(r"[,;\r\n]", answer))
     return False
 
 
@@ -320,7 +343,7 @@ def _evaluate_answer_fields(answer: str, check: CheckConfig) -> Evaluation:
     else:
         missing = [
             f"{name}={value}" for name, value in check.expected.items()
-            if not _matches_text_field(text, name, value, name in check.allow_unkeyed)
+            if not _matches_text_field(text, name, value, check)
         ]
     if missing:
         return Evaluation(False, "В ответе отсутствуют или неверны поля: " + ", ".join(missing))
