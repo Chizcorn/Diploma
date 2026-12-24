@@ -9,11 +9,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from .agents import AgentError, AgentRegistry, RunContext, StepLimitReached
+from .cli_agents import CliAgent, CliAgentError, CliResult, resolve_cli, run_cli
 from .config import AgentConfig, ModelConfig
 from .config_store import ConfigurationStore, StoreError
 from .database import Experiment, LogEntry, Run
@@ -44,6 +46,28 @@ class ExperimentRequest(BaseModel):
         return self
 
 
+class CliSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: Literal["cursor_cli", "codex_cli"]
+    model: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$")
+
+
+class CliComparisonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str = Field(min_length=1, max_length=80)
+    selections: list[CliSelectionRequest] = Field(min_length=1, max_length=2)
+    repeats: int = Field(default=1, ge=1, le=10)
+    timeout: int | None = Field(default=None, ge=1, le=3600)
+
+    @model_validator(mode="after")
+    def distinct_agents(self):
+        if len({s.agent_id for s in self.selections}) != len(self.selections):
+            raise ValueError("Каждого агента можно выбрать только один раз.")
+        return self
+
+
 @dataclass(frozen=True)
 class RunSettings:
     agent: AgentConfig
@@ -63,9 +87,28 @@ class RunSettings:
 
 
 @dataclass(frozen=True)
+class CliRunSettings:
+    agent: CliAgent
+    model: str | None
+    timeout: int
+
+    def snapshot(self) -> dict:
+        return {
+            "agent": {"id": self.agent.id, "name": self.agent.name},
+            "model": {
+                "id": self.agent.id,
+                "name": self.model or "По умолчанию в CLI",
+                "provider": self.agent.id,
+                "model": self.model,
+            },
+            "timeout": self.timeout,
+        }
+
+
+@dataclass(frozen=True)
 class Job:
     task: Task
-    selections: list[RunSettings]
+    selections: list[RunSettings | CliRunSettings]
     repeats: int
 
 
@@ -119,9 +162,12 @@ class ExperimentRunner:
         if self.worker is not None:
             await self.worker
 
-    def enqueue(self, task: Task, request: ExperimentRequest) -> int:
+    def _check_queue(self) -> None:
         if self.stopping or len(self.pending) >= 10:
             raise StoreError("Очередь заполнена. Дождитесь завершения эксперимента.", 409)
+
+    def enqueue(self, task: Task, request: ExperimentRequest) -> int:
+        self._check_queue()
         selections = []
         for selection in request.selections:
             row = self.configs.get("agents", selection.agent_id)
@@ -142,26 +188,46 @@ class ExperimentRunner:
                 )
             )
 
+        return self._enqueue(Job(task, selections, request.repeats), {
+            "timeout": request.timeout,
+            "max_steps": request.max_steps,
+            "demo": any(selection.model.provider == "demo" for selection in selections),
+        })
+
+    def enqueue_cli(self, task: Task, request: CliComparisonRequest) -> int:
+        self._check_queue()
+        timeout = request.timeout or 300
+        selections = []
+        for selection in request.selections:
+            agent = resolve_cli(selection.agent_id)
+            if agent is None:
+                raise StoreError("Выбранный CLI недоступен. Проверьте установку и PATH.", 422)
+            selections.append(CliRunSettings(agent, selection.model, timeout))
+        return self._enqueue(Job(task, selections, request.repeats), {
+            "mode": "cli",
+            "timeout": timeout,
+            "demo": False,
+        })
+
+    def _enqueue(self, job: Job, settings: dict) -> int:
         with self.sessions.begin() as session:
             experiment = Experiment(
-                task_id=task.id,
-                task_name=task.name,
+                task_id=job.task.id,
+                task_name=job.task.name,
                 status="queued",
                 created_at=now(),
                 settings={
-                    "repeats": request.repeats,
-                    "timeout": request.timeout,
-                    "max_steps": request.max_steps,
-                    "task": task_info(task),
-                    "selections": [selection.snapshot() for selection in selections],
-                    "demo": any(selection.model.provider == "demo" for selection in selections),
+                    **settings,
+                    "repeats": job.repeats,
+                    "task": task_info(job.task),
+                    "selections": [selection.snapshot() for selection in job.selections],
                 },
             )
             session.add(experiment)
             session.flush()
             experiment_id = experiment.id
             session.add(LogEntry(experiment_id=experiment_id, time=now(), message="В очереди."))
-        self.pending[experiment_id] = Job(task, selections, request.repeats)
+        self.pending[experiment_id] = job
         self.wake.set()
         return experiment_id
 
@@ -207,12 +273,23 @@ class ExperimentRunner:
                 await self._run(experiment_id, job.task, selection, repetition)
                 await asyncio.sleep(0)
 
-    async def _run(self, experiment_id: int, task: Task, selection: RunSettings, repetition: int) -> None:
-        agent, model = selection.agent, selection.model
-        api_key = os.environ.get(model.api_key_env, "") if model.api_key_env else ""
+    async def _run(
+        self, experiment_id: int, task: Task, selection: RunSettings | CliRunSettings, repetition: int
+    ) -> None:
+        snapshot = selection.snapshot()
+        agent, model = snapshot["agent"], snapshot["model"]
+        cli = isinstance(selection, CliRunSettings)
+        secret_names = (
+            ("CURSOR_API_KEY", "XAI_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY")
+            if cli else (model.get("api_key_env"),)
+        )
+        secrets = [value for name in secret_names if name and (value := os.environ.get(name))]
 
         def redacted(message: str | None) -> str | None:
-            return message.replace(api_key, "[скрыто]") if message and api_key else message
+            if message:
+                for secret in secrets:
+                    message = message.replace(secret, "[скрыто]")
+            return message
 
         def log(message: str) -> None:
             self._log(experiment_id, redacted(message))
@@ -220,21 +297,22 @@ class ExperimentRunner:
         with self.sessions.begin() as session:
             run = Run(
                 experiment_id=experiment_id,
-                agent_id=agent.id,
-                agent_name=agent.name,
-                model_id=model.id,
-                model_name=model.name,
+                agent_id=agent["id"],
+                agent_name=agent["name"],
+                model_id=model["id"],
+                model_name=model["name"],
                 repetition=repetition,
                 status="running",
             )
             session.add(run)
         run_id = run.id
-        log(f"Повтор {repetition}. Агент — {agent.name}. Модель — {model.name}.")
-        if model.provider == "demo":
+        log(f"Повтор {repetition}. Агент — {agent['name']}. Модель — {model['name']}.")
+        if model["provider"] == "demo":
             log("Используется сценарный демонстрационный провайдер.")
 
         started = time.monotonic()
         context = None
+        cli_result: CliResult | None = None
         answer = None
         evaluation = None
         reason = "Агент вернул итоговый ответ."
@@ -243,18 +321,24 @@ class ExperimentRunner:
         extra_errors = 0
         try:
             async with asyncio.timeout(selection.timeout):
-                with TemporaryDirectory(prefix=f"run-{run_id}-", dir=self.work_root) as directory:
+                temp_root = None if cli else self.work_root
+                prefix = f"agentbench-cli-{run_id}-" if cli else f"run-{run_id}-"
+                with TemporaryDirectory(prefix=prefix, dir=temp_root) as directory:
                     workspace = Path(directory)
                     task.prepare(workspace)
-                    context = RunContext(
-                        task=task,
-                        workspace=workspace,
-                        provider=make_provider(model),
-                        allowed_tools=selection.tools,
-                        max_steps=selection.max_steps,
-                        log=log,
-                    )
-                    answer = await self.agents.run(agent, context)
+                    if isinstance(selection, CliRunSettings):
+                        cli_result = await run_cli(selection.agent, task, workspace, selection.model, log)
+                        answer = cli_result.answer
+                    else:
+                        context = RunContext(
+                            task=task,
+                            workspace=workspace,
+                            provider=make_provider(selection.model),
+                            allowed_tools=selection.tools,
+                            max_steps=selection.max_steps,
+                            log=log,
+                        )
+                        answer = await self.agents.run(selection.agent, context)
                     checked = task.evaluate(workspace, answer)
                     evaluation, success = checked.detail, checked.success
                     if time.monotonic() - started > selection.timeout:
@@ -265,7 +349,7 @@ class ExperimentRunner:
         except TimeoutError:
             status, success, reason, extra_errors = "failed", False, "Превышено время выполнения.", 1
             evaluation = None
-        except (StepLimitReached, AgentError, TaskError) as exc:
+        except (StepLimitReached, AgentError, TaskError, CliAgentError) as exc:
             status, success, reason = "failed", False, str(exc)
             extra_errors = int(not getattr(exc, "counted", False))
         except Exception:
@@ -282,6 +366,11 @@ class ExperimentRunner:
                 run.answer = redacted(answer)
                 run.evaluation = redacted(evaluation)
                 run.errors = extra_errors
+                if cli_result is not None:
+                    run.input_tokens = cli_result.input_tokens
+                    run.output_tokens = cli_result.output_tokens
+                    if cli_result.model:
+                        run.model_name = redacted(cli_result.model)
                 if metrics:
                     run.steps = metrics.steps
                     run.llm_calls = metrics.llm_calls
@@ -334,9 +423,11 @@ class ExperimentRunner:
             runs = session.scalars(
                 select(Run).where(Run.experiment_id == experiment_id).order_by(Run.id)
             )
-            manual = experiment.settings.get("mode") == "ide"
+            mode = experiment.settings.get("mode")
             run_items = [
-                run_record(run, experiment.task_name, providers[run.model_id], manual=manual)
+                run_record(
+                    run, experiment.task_name, providers[run.model_id], mode=mode,
+                )
                 for run in runs
             ]
         return {
@@ -370,19 +461,21 @@ def experiment_header(experiment: Experiment) -> dict:
         "created_at": experiment.created_at,
         "demo": experiment.settings.get("demo", False),
     }
-    if experiment.settings.get("mode") == "ide":
-        result["mode"] = "ide"
+    if mode := experiment.settings.get("mode"):
+        result["mode"] = mode
     return result
 
 
-def run_record(run: Run, task_name: str, provider: str, *, manual: bool = False) -> dict:
+def run_record(run: Run, task_name: str, provider: str, *, mode: str | None = None) -> dict:
     result = {
         column.name: getattr(run, column.name)
         for column in Run.__table__.columns
         if column.name != "experiment_id"
     }
-    if manual:
+    if mode == "ide":
         result.update(steps=None, llm_calls=None, tool_calls=None, errors=None)
+    if mode == "cli":
+        result.update(steps=None, llm_calls=None, tool_calls=None)
     return {**result, "task_name": task_name, "model_provider": provider, "demo": provider == "demo"}
 
 
@@ -393,6 +486,7 @@ def comparisons(runs: list[dict]) -> list[dict]:
             groups[(run["agent_id"], run["model_id"])].append(run)
     result = []
     for (agent_id, model_id), group in groups.items():
+        completed_models = {run["model_name"] for run in group if run["status"] == "completed"}
         durations = [run["duration"] for run in group if run["duration"] is not None]
         steps = [run["steps"] for run in group if run["steps"] is not None]
         tool_calls = [run["tool_calls"] for run in group if run["tool_calls"] is not None]
@@ -405,7 +499,7 @@ def comparisons(runs: list[dict]) -> list[dict]:
             "agent_id": agent_id,
             "agent_name": group[0]["agent_name"],
             "model_id": model_id,
-            "model_name": group[0]["model_name"],
+            "model_name": ", ".join(sorted(completed_models)) if completed_models else group[0]["model_name"],
             "model_provider": group[0]["model_provider"],
             "demo": group[0]["demo"],
             "runs": len(group),

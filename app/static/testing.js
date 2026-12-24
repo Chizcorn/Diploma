@@ -5,6 +5,8 @@ const modeSelect = byId("experiment-mode");
 const taskSelect = byId("task-select");
 const historySelect = byId("history-select");
 const selectionRows = byId("selection-rows");
+const cliOptions = byId("cli-options");
+const cliSelectionRows = byId("cli-selection-rows");
 const resultRows = byId("result-rows");
 const comparisonRows = byId("comparison-rows");
 const log = byId("log-content");
@@ -29,6 +31,8 @@ const statusNames = {
     cancelled: "Остановлен",
     failed: "Ошибка выполнения",
 };
+const modeNames = { ide: "Cursor и Codex", cli: "Cursor и Codex CLI" };
+const experimentEndpoints = { builtin: "/experiments", ide: "/ide-comparisons", cli: "/cli-comparisons" };
 const timeFormat = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const dateFormat = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" });
 const numberFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -36,6 +40,8 @@ const percentFormat = new Intl.NumberFormat("ru-RU", { style: "percent", maximum
 
 let tasks = [];
 let models = [];
+let loadingCliAgents = false;
+let loadedCliAgents = false;
 let selectedId = "";
 let activeIds = new Set();
 let pollingIds = new Set();
@@ -88,13 +94,21 @@ function selectedAgents() {
     });
 }
 
+function selectedCliAgents() {
+    return [...cliSelectionRows.querySelectorAll("input[type=checkbox]:checked")].map((checkbox) => ({
+        agent_id: checkbox.value,
+        model: checkbox.closest("tr").querySelector("input[type=text]").value.trim() || null,
+    }));
+}
+
 function updateButtons() {
-    const manual = modeSelect.value === "ide";
+    const mode = modeSelect.value;
     const selections = selectedAgents();
-    startButton.disabled = starting || !taskSelect.value || (!manual && !selections.length);
-    startButton.textContent = manual ? "Создать сравнение" : "Запустить тестирование";
+    const hasAgents = mode === "ide" || (mode === "cli" ? selectedCliAgents().length : selections.length);
+    startButton.disabled = starting || !taskSelect.value || !hasAgents;
+    startButton.textContent = mode === "ide" ? "Создать сравнение" : "Запустить тестирование";
     stopButton.disabled = stopping || !activeIds.has(selectedId);
-    byId("demo-note").hidden = manual || !selections.some((selection) => {
+    byId("demo-note").hidden = mode !== "builtin" || !selections.some((selection) => {
         const id = selection.model_id || selection.defaultModel;
         return models.some((model) => model.id === id && model.provider === "demo");
     });
@@ -134,12 +148,53 @@ function renderAgentSelection(agents) {
     selectionRows.replaceChildren(...rows);
 }
 
+async function loadCliAgents() {
+    if (loadedCliAgents || loadingCliAgents) return;
+    loadingCliAgents = true;
+    emptyRow(cliSelectionRows, 4, "Загрузка…");
+    try {
+        const { items } = await api("/cli-agents");
+        const rows = items.map((agent) => {
+            const checkbox = element("input");
+            checkbox.type = "checkbox";
+            checkbox.value = agent.id;
+            checkbox.disabled = !agent.available;
+            checkbox.setAttribute("aria-label", `Выбрать агента «${agent.name}»`);
+            const model = element("input");
+            model.type = "text";
+            model.disabled = true;
+            model.maxLength = 120;
+            model.placeholder = "По умолчанию у CLI";
+            model.setAttribute("aria-label", `ID модели для агента «${agent.name}»`);
+            checkbox.addEventListener("change", () => {
+                model.disabled = !checkbox.checked;
+                updateButtons();
+            });
+            const row = element("tr");
+            const checkboxCell = element("td");
+            const modelCell = element("td");
+            checkboxCell.append(checkbox);
+            modelCell.append(model);
+            row.append(checkboxCell, element("td", agent.name), element("td", agent.available ? "Обнаружен" : "CLI не найден"), modelCell);
+            return row;
+        });
+        if (rows.length) cliSelectionRows.replaceChildren(...rows);
+        else emptyRow(cliSelectionRows, 4, "Доступных агентов командной строки пока нет.");
+        loadedCliAgents = true;
+    } catch (error) {
+        emptyRow(cliSelectionRows, 4, error.message);
+    } finally {
+        loadingCliAgents = false;
+        updateButtons();
+    }
+}
+
 function experimentLabel(experiment) {
     const time = dateText(experiment.created_at, timeFormat);
     const day = dateText(experiment.created_at, dateFormat);
     const status = statusNames[experiment.status] ?? experiment.status;
-    const mode = experiment.mode === "ide" ? " · Cursor и Codex" : "";
-    return `№${experiment.id} · ${experiment.task_name}${mode} · ${status}${day ? ` · ${day} ${time}` : ""}`;
+    const mode = modeNames[experiment.mode];
+    return `№${experiment.id} · ${experiment.task_name}${mode ? ` · ${mode}` : ""} · ${status}${day ? ` · ${day} ${time}` : ""}`;
 }
 
 function isActive(experiment) {
@@ -253,15 +308,24 @@ function renderComparison(comparison) {
 }
 
 function updateMode() {
-    const manual = modeSelect.value === "ide";
+    const mode = modeSelect.value;
+    const manual = mode === "ide";
+    const cli = mode === "cli";
     form.classList.toggle("ide-mode", manual);
+    form.classList.toggle("cli-mode", cli);
     for (const option of form.querySelectorAll("[data-builtin-option]")) {
-        option.hidden = manual;
+        option.hidden = mode !== "builtin";
         const input = option.querySelector('input[type="number"]');
-        if (input) input.disabled = manual;
+        if (input) input.disabled = option.hidden;
     }
+    form.querySelector("[data-automatic-option]").hidden = manual;
+    form.elements.timeout.disabled = manual;
+    form.elements.timeout.placeholder = cli ? "300" : "Из настроек агента";
+    cliOptions.hidden = !cli;
+    cliOptions.disabled = !cli;
     byId("ide-options").hidden = !manual;
     updateButtons();
+    if (cli) loadCliAgents();
 }
 
 function selectedIdeRun() {
@@ -422,34 +486,36 @@ async function poll() {
 
 form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const manual = modeSelect.value === "ide";
-    const selections = selectedAgents().map(({ agent_id, model_id }) => ({ agent_id, model_id }));
-    if ((!manual && !selections.length) || starting) return;
+    const mode = modeSelect.value;
+    if (startButton.disabled) return;
     const values = form.elements;
     const options = {
         task_id: taskSelect.value,
         repeats: values.repeats.valueAsNumber,
     };
-    Object.assign(options, manual ? {
-        cursor_model: values.cursor_model.value.trim() || null,
-        codex_model: values.codex_model.value.trim() || null,
-    } : {
-        selections,
-        max_steps: values.max_steps.value ? values.max_steps.valueAsNumber : null,
-        timeout: values.timeout.value ? values.timeout.valueAsNumber : null,
-    });
+    if (mode === "ide") {
+        options.cursor_model = values.cursor_model.value.trim() || null;
+        options.codex_model = values.codex_model.value.trim() || null;
+    } else {
+        options.timeout = values.timeout.value ? values.timeout.valueAsNumber : null;
+        if (mode === "cli") {
+            options.selections = selectedCliAgents();
+        } else {
+            options.selections = selectedAgents().map(({ agent_id, model_id }) => ({ agent_id, model_id }));
+            options.max_steps = values.max_steps.value ? values.max_steps.valueAsNumber : null;
+        }
+    }
     starting = true;
     updateButtons();
     showMessage(message, "");
     try {
-        const endpoint = manual ? "/ide-comparisons" : "/experiments";
-        const experiment = await api(endpoint, jsonRequest("POST", options));
+        const experiment = await api(experimentEndpoints[mode], jsonRequest("POST", options));
         selectedId = String(experiment.id);
         activeIds.add(selectedId);
         expandedRuns.clear();
         await loadHistory();
         await loadView();
-        if (manual) ideRunSelect.focus();
+        if (mode === "ide") ideRunSelect.focus();
     } catch (error) {
         showMessage(message, error.message, true);
     } finally {

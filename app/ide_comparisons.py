@@ -7,7 +7,7 @@ from sqlalchemy import select
 from .config_store import StoreError
 from .database import Experiment, LogEntry, Run
 from .experiments import now, task_info
-from .task_tools import Task, TaskError, TaskRegistry, _workspace_path
+from .task_tools import Task, TaskError, TaskRegistry, _workspace_path, task_prompt
 
 
 class IDEComparisonRequest(BaseModel):
@@ -45,10 +45,6 @@ class IDEComparisons:
             }
             for agent_id, label, model in profiles
         ]
-        prompt = f"{task.name}\n\n{task.description}"
-        if task.constraints:
-            prompt += "\n\nОграничения\n" + "\n".join(f"- {item}" for item in task.constraints)
-        prompt += "\n\nРаботайте с файлами открытой рабочей папки."
         with self.sessions.begin() as session:
             experiment = Experiment(
                 task_id=task.id,
@@ -61,7 +57,7 @@ class IDEComparisons:
                     "repeats": request.repeats,
                     "task": task_info(task),
                     "selections": selections,
-                    "prompt": prompt,
+                    "prompt": task_prompt(task),
                     "answer_required": task.check.type in {"answer_contains", "answer_fields"},
                 },
             )

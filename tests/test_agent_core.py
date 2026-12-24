@@ -154,6 +154,14 @@ def test_task_json_checker_rejects_wrong_types_and_duplicate_keys(tmp_path):
         '{"export_dir": "/srv/reports/daily", "retention_days": 14}',
         '```json\n{"retention_days": 14, "export_dir": "/srv/reports/daily"}\n```',
         "рабочий каталог выгрузки ежедневных отчётов: /srv/reports/daily, срок хранения: retention_days=14",
+        "Нашёл сведения в production.\n\n- Каталог (поле `export_dir`): **/srv/reports/daily**.\n"
+        "- Срок хранения: **`retention_days=14`**.",
+        "Каталог выгрузки (production, поле `export_dir`): `/srv/reports/daily`.\n"
+        "Срок хранения: **retention_days=14**.",
+        "- Каталог выгрузки — `/srv/reports/daily`\n- Срок хранения — `retention_days=14`\n\n"
+        "Источники — `app/production.ini` и `docs/operations.txt`.",
+        "- `export_dir=/srv/reports/daily` — [app/production.ini](app/production.ini)\n"
+        "- `retention_days=14` — [docs/operations.txt](docs/operations.txt)",
     ],
 )
 def test_cross_file_checker_accepts_equivalent_answer_formats(tmp_path, answer):
@@ -178,6 +186,16 @@ def test_cross_file_checker_accepts_equivalent_answer_formats(tmp_path, answer):
         '{"export_dir": "/srv/reports/daily", "retention_days": 14, "retention_days": 13}',
         '{"export_dir": "/srv/reports/daily", "retention_days": 14,}',
         '{"export_dir": "/srv/reports/archive", "other_path": "/srv/reports/daily", "retention_days": 14}',
+        "Другой каталог (поле `other_dir`): **/srv/reports/daily**.\n**retention_days=14**",
+        "Каталог (поле `export_dir`): **/srv/reports/archive**.\nВ примере есть `/srv/reports/daily`.\n"
+        "**retention_days=14**",
+        "**export_dir** = **/srv/reports/daily**\n**retention_days=14**\n`retention_days=13`",
+        "- Справочный путь — `/srv/reports/daily`\n- Срок хранения — `retention_days=14`",
+        "- Каталог выгрузки — `/srv/reports/archive`\n- Каталог выгрузки — `/srv/reports/daily`\n"
+        "- Срок хранения — `retention_days=14`",
+        "- `export_dir=/srv/reports/daily` — [app/production.ini](app/production.ini)\n"
+        "- `retention_days=14` — [docs/operations.txt](docs/operations.txt)\n"
+        "- `retention_days=30` — [docs/operations.txt](docs/operations.txt)",
     ],
 )
 def test_cross_file_checker_rejects_missing_or_incorrect_values(tmp_path, answer):
@@ -211,6 +229,46 @@ def test_cross_file_checker_rejects_missing_or_incorrect_values(tmp_path, answer
 )
 def test_diagnostic_tasks_require_exact_reported_values(tmp_path, task_id, answer, success):
     task = TaskRegistry(TASKS_DIR).get(task_id)
+
+    assert task.evaluate(tmp_path, answer).success is success
+
+
+@pytest.mark.parametrize(
+    ("answer", "success"),
+    [
+        ("Ищу причину.\n\n```json\n{\"error\":\"ConnectionRefusedError\",\"port\":5432}\n```", True),
+        (
+            '```json\n{"error":"ConnectionRefusedError","port":5432}\n```\n'
+            '```json\n{"error":"ConnectionRefusedError","port":5432}\n```',
+            True,
+        ),
+        (
+            '```json\n{"error":"ConnectionRefusedError","port":5432}\n```\n'
+            '```json\n{"error":"ConnectionRefusedError","port":8080}\n```',
+            False,
+        ),
+        (
+            'Ищу причину.\r\n```JSON\r\n{"error":"ConnectionRefusedError","port":5432}\r\n```\r\n'
+            "Ошибка: `ConnectionRefusedError`\r\nНомер порта: **5432**",
+            True,
+        ),
+        (
+            'Проверил.\n```json\n{"error":"ConnectionRefusedError","port":5432}\n```\n**port=8080**',
+            False,
+        ),
+        (
+            'Проверил.\n```json\n{"error":"ConnectionRefusedError","port":"5432"}\n```\nport=5432',
+            False,
+        ),
+        (
+            'Проверил.\n```json\n{"error":"ConnectionRefusedError","port":5432,"port":5432}\n```',
+            False,
+        ),
+        ('Проверил.\n```json\n{"error":"ConnectionRefusedError"}\n```\n```json\n{"port":5432}\n```', False),
+    ],
+)
+def test_diagnostic_fields_in_fenced_json_require_consistent_typed_values(tmp_path, answer, success):
+    task = TaskRegistry(TASKS_DIR).get("logs")
 
     assert task.evaluate(tmp_path, answer).success is success
 

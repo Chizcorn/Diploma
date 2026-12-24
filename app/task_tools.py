@@ -19,6 +19,26 @@ MAX_SEARCH_MATCHES = 50
 RESERVED_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])", re.I)
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 TEXT_FIELD_VALUE = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;'"`(){}\[\]]+)"""
+ANSWER_FENCE = re.compile(
+    r"^[ \t]*```(?P<language>[\w-]*)[ \t]*\r?\n(?P<body>.*?)^[ \t]*```[ \t]*(?=\r?$)",
+    re.MULTILINE | re.DOTALL,
+)
+MARKDOWN_INLINE = re.compile(
+    r"""`[^`\r\n]*`|"[^"\r\n]*"|'[^'\r\n]*'|"""
+    r"(?<![\w*])(?P<marks>\*{1,3})(?=\S)(?P<body>[^\r\n]+?)(?<=\S)(?P=marks)(?![\w*])"
+)
+INLINE_ASSIGNMENT = re.compile(rf"`({FIELD_NAME.pattern}[ \t]*[:=][^`\r\n]*)`")
+MARKDOWN_LIST_ITEM = r"^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+"
+MARKDOWN_CITED_ASSIGNMENT = re.compile(
+    rf"{MARKDOWN_LIST_ITEM}`({FIELD_NAME.pattern}[ \t]*[:=][^`\r\n]*)`"
+    r"[ \t]+[–—-][ \t]+\[[^\]\r\n]+\]\([^\s)]+\)[.!]?[ \t]*(?=\r?$)",
+    re.MULTILINE,
+)
+MARKDOWN_CAPTION = re.compile(
+    rf"{MARKDOWN_LIST_ITEM}(?P<label>[^`:–—\r\n]+?)(?:[ \t]*:[ \t]*|[ \t]+[–—-][ \t]+)"
+    r"(?P<value>`[^`\r\n]+`)[.!]?[ \t]*(?=\r?$)",
+    re.MULTILINE,
+)
 
 
 class TaskError(ValueError):
@@ -298,8 +318,27 @@ class Evaluation:
     detail: str
 
 
-def _matches_text_field(answer: str, name: str, expected: str | int, check: CheckConfig) -> bool:
-    labels = [rf"`?{re.escape(name)}`?", *(
+def _markdown_caption_values(answer: str, name: str, check: CheckConfig) -> list[str]:
+    values = []
+    for item in MARKDOWN_CAPTION.finditer(answer):
+        label = " ".join(item["label"].casefold().split())
+        short_label = len(label.split()) >= 2
+        fields = {
+            field
+            for field, aliases in check.text_aliases.items()
+            if any(label == alias or (short_label and f" {label} " in f" {alias} ")
+                   for alias in (" ".join(value.casefold().split()) for value in aliases))
+        }
+        if fields == {name}:
+            values.append(item["value"])
+    return values
+
+
+def _matches_text_field(answer: str, name: str, expected: str | int, check: CheckConfig,
+                        *, only_assignments: bool = False) -> bool:
+    key = re.escape(name)
+    # A caption can identify a value by its explicit field name inside a parenthetical.
+    labels = [rf"`?{key}`?", rf"\([^()\r\n]*`{key}`[^()\r\n]*\)", *(
         rf"(?i:{re.escape(alias)})" for alias in check.text_aliases.get(name, [])
     )]
     value = rf"(?P<parenthesis>\()?(?P<value>{TEXT_FIELD_VALUE})(?(parenthesis)\))"
@@ -308,14 +347,16 @@ def _matches_text_field(answer: str, name: str, expected: str | int, check: Chec
     assignment = rf"(?<![\w.-])(?:{'|'.join(labels)})[ \t]*[:=][ \t]*(?:{value}{field_end})?"
     matches = [match["value"] for match in re.finditer(assignment, answer)]
     prefixes = check.text_prefixes.get(name, [])
-    if prefixes:
+    if prefixes and not only_assignments:
         label = "|".join(re.escape(prefix) for prefix in prefixes)
         phrase = rf"(?<![\w.-])(?:{label})[ \t]+(?:{value})?"
         matches.extend(match["value"] for match in re.finditer(phrase, answer))
+    if name in check.allow_unkeyed:
+        matches.extend(_markdown_caption_values(answer, name, check))
     expected_text = str(expected)
     quoted = {f"{quote}{expected_text}{quote}" for quote in ('"', "'", "`")}
     allowed = {expected_text, f"{expected_text}.", *quoted}
-    if matches:
+    if matches or only_assignments:
         return all(match in allowed for match in matches)
     if name in check.allow_unkeyed:
         # A bare value can occupy a whole segment, but an incidental mention does not count.
@@ -323,28 +364,51 @@ def _matches_text_field(answer: str, name: str, expected: str | int, check: Chec
     return False
 
 
+def _answer_sections(text: str) -> tuple[str, list[str]]:
+    fence = ANSWER_FENCE.match(text)
+    if fence and fence.end() == len(text):
+        body = fence["body"].strip()
+        if fence["language"].casefold() == "json" or body.startswith(("{", "[")):
+            return "", [body]
+        return body, []
+    if text.startswith(("{", "[")):
+        return "", [text]
+
+    plain_sections = []
+    json_sections = []
+    start = 0
+    for fence in ANSWER_FENCE.finditer(text):
+        body = fence["body"].strip()
+        language = fence["language"].casefold()
+        if language != "json" and (language or not body.startswith(("{", "["))):
+            continue
+        plain_sections.append(text[start:fence.start()])
+        json_sections.append(body)
+        start = fence.end()
+    plain_sections.append(text[start:])
+    return "\n".join(plain_sections), json_sections
+
+
 def _evaluate_answer_fields(answer: str, check: CheckConfig) -> Evaluation:
-    text = answer.strip()
-    fence = re.fullmatch(r"```([\w-]*)[ \t]*\r?\n(.*?)\r?\n```", text, re.DOTALL)
-    language = fence[1].casefold() if fence else ""
-    if fence:
-        text = fence[2].strip()
-    if language == "json" or text.startswith(("{", "[")):
+    text, json_sections = _answer_sections(answer.strip())
+    text = MARKDOWN_INLINE.sub(lambda match: match["body"] or match[0], text)
+    text = MARKDOWN_CITED_ASSIGNMENT.sub(r"\1", text)
+    text = INLINE_ASSIGNMENT.sub(r"\1", text)
+    objects = []
+    for section in json_sections:
         try:
-            fields = _read_json(text)
+            fields = _read_json(section)
         except TaskError:
             fields = None
         if not isinstance(fields, dict):
             return Evaluation(False, "Ответ должен содержать корректный объект JSON.")
-        missing = [
-            f"{name}={value}" for name, value in check.expected.items()
-            if type(fields.get(name)) is not type(value) or fields[name] != value
-        ]
-    else:
-        missing = [
-            f"{name}={value}" for name, value in check.expected.items()
-            if not _matches_text_field(text, name, value, check)
-        ]
+        objects.append(fields)
+
+    missing = [
+        f"{name}={value}" for name, value in check.expected.items()
+        if any(type(fields.get(name)) is not type(value) or fields[name] != value for fields in objects)
+        or not _matches_text_field(text, name, value, check, only_assignments=bool(objects))
+    ]
     if missing:
         return Evaluation(False, "В ответе отсутствуют или неверны поля: " + ", ".join(missing))
     return Evaluation(True, "В ответе найдены все ожидаемые значения.")
@@ -404,6 +468,13 @@ class Task:
             f"Файл «{check.path}» соответствует ожидаемому результату."
             if matches else f"Файл «{check.path}» отличается от ожидаемого результата.",
         )
+
+
+def task_prompt(task: Task) -> str:
+    prompt = f"{task.name}\n\n{task.description}"
+    if task.constraints:
+        prompt += "\n\nОграничения\n" + "\n".join(f"- {item}" for item in task.constraints)
+    return prompt + "\n\nРаботайте с файлами открытой рабочей папки."
 
 
 class TaskRegistry:

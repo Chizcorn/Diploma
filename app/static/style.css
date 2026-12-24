@@ -86,6 +86,7 @@ section + section { margin-top: 21px; }
 .agent-grid { grid-template-columns: minmax(0, 1.3fr) repeat(2, minmax(0, 1fr)) repeat(2, minmax(96px, .7fr)); }
 .test-grid { grid-template-columns: minmax(0, 2.3fr) minmax(100px, .5fr) repeat(2, minmax(130px, .9fr)); }
 .ide-mode .test-grid { grid-template-columns: minmax(0, 2fr) minmax(100px, 1fr); }
+.cli-mode .test-grid { grid-template-columns: minmax(0, 2.3fr) minmax(100px, .5fr) minmax(130px, .9fr); }
 .ide-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ide-fields, #ide-options { margin-top: 9px; }
 .experiment-mode { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; margin-bottom: 9px; }
@@ -183,6 +184,8 @@ td { overflow-wrap: anywhere; }
 .selection-table .select-col { width: 60px; }
 .selection-table td:first-child { text-align: center; }
 .selection-table select { width: min(100%, 350px); }
+#cli-options .selection-table { margin-top: 0; }
+#cli-options .selection-table input[type="text"] { width: min(100%, 350px); }
 
 .section-line { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 15px; flex-wrap: wrap; margin-bottom: 8px; }
 .section-line h2 { margin-bottom: 0; }
@@ -218,7 +221,7 @@ td { overflow-wrap: anywhere; }
 
 @media (max-width: 980px) {
     .container { width: calc(100% - 36px); }
-    .model-grid, .agent-grid, .test-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .model-grid, .agent-grid, .test-grid, .cli-mode .test-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 520px) {
@@ -226,7 +229,7 @@ td { overflow-wrap: anywhere; }
     .top-inner { gap: 7px; }
     .brand { font-size: 16px; }
     nav a { padding-inline: 8px; }
-    .model-grid, .agent-grid, .test-grid, .ide-grid, .ide-mode .test-grid { grid-template-columns: 1fr; }
+    .model-grid, .agent-grid, .test-grid, .ide-grid, .ide-mode .test-grid, .cli-mode .test-grid { grid-template-columns: 1fr; }
     .editor { padding: 10px; }
     .history-label, .history-label select { width: 100%; }
 }

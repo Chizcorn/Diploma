@@ -10,6 +10,7 @@
         <label class="experiment-mode">Режим
             <select id="experiment-mode">
                 <option value="builtin">Встроенные агенты</option>
+                <option value="cli">Cursor / Grok Build и Codex (авто, CLI)</option>
                 <option value="ide">Cursor Agent и расширение Codex</option>
             </select>
         </label>
@@ -23,7 +24,7 @@
             <label data-builtin-option>Максимум шагов
                 <input name="max_steps" type="number" min="1" max="100" placeholder="Из настроек агента">
             </label>
-            <label data-builtin-option>Тайм-аут запуска, с
+            <label data-automatic-option>Тайм-аут запуска, с
                 <input name="timeout" type="number" min="1" max="3600" placeholder="Из настроек агента">
             </label>
         </div>
@@ -41,6 +42,16 @@
                 <tbody id="selection-rows"><tr><td colspan="4">Загрузка…</td></tr></tbody>
             </table>
         </div>
+        <fieldset id="cli-options" disabled hidden>
+            <legend>Агенты командной строки</legend>
+            <div class="table-scroll selection-table">
+                <table>
+                    <thead><tr><th class="select-col" scope="col">Выбор</th><th scope="col">Агент</th><th scope="col">Состояние CLI</th><th scope="col">ID модели (необязательно)</th></tr></thead>
+                    <tbody id="cli-selection-rows"><tr><td colspan="4">Загрузка…</td></tr></tbody>
+                </table>
+            </div>
+            <p class="hint">Для первого запуска установите CLI нужного агента и войдите в его аккаунт. После запуска стенд автоматически проверяет результат и сохраняет его в истории.</p>
+        </fieldset>
         <div id="ide-options" hidden>
             <div class="form-grid ide-grid">
                 <label>Модель в Cursor Agent

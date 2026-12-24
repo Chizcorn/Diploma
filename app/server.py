@@ -14,10 +14,11 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .agents import AgentRegistry
+from .cli_agents import list_cli_agents
 from .config import ConfigError, MAX_CONFIG_BYTES, dump_config, parse_config
 from .config_store import SCHEMAS, ConfigurationStore, StoreError
 from .database import create_database
-from .experiments import ExperimentRequest, ExperimentRunner, csv_export, task_info
+from .experiments import CliComparisonRequest, ExperimentRequest, ExperimentRunner, csv_export, task_info
 from .ide_comparisons import IDEComparisonRequest, IDEComparisons, IDEResultRequest
 from .providers import ProviderError, make_provider
 from .task_tools import TaskError, TaskRegistry
@@ -88,6 +89,7 @@ def create_app(root: Path = PROJECT_ROOT, data_dir: Path | None = None) -> FastA
             "selections": "выбранные агенты",
             "agent_id": "агент",
             "model_id": "модель",
+            "model": "ID модели в CLI",
             "repeats": "число повторов (от 1 до 10)",
             "timeout": "время (от 1 до 3600 секунд)",
             "max_steps": "число шагов (от 1 до 100)",
@@ -152,6 +154,18 @@ def create_app(root: Path = PROJECT_ROOT, data_dir: Path | None = None) -> FastA
         except (TaskError, KeyError):
             raise StoreError("Задача не найдена.", 404) from None
         return {"id": state.runner.enqueue(task, payload)}
+
+    @application.get("/api/cli-agents")
+    async def cli_agents():
+        return {"items": list_cli_agents()}
+
+    @application.post("/api/cli-comparisons", status_code=201)
+    async def create_cli_comparison(payload: CliComparisonRequest):
+        try:
+            task = state.tasks.get(payload.task_id)
+        except TaskError:
+            raise StoreError("Задача не найдена.", 404) from None
+        return {"id": state.runner.enqueue_cli(task, payload)}
 
     @application.get("/api/experiments/{experiment_id}")
     async def experiment(experiment_id: int, after: int = Query(default=0, ge=0)):
