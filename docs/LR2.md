@@ -85,7 +85,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    actor OP["Оператор"]
+    OP@{ shape: person, label: "Оператор" }
     subgraph SYSTEM["Граница AgentBench"]
         MODELS(["Настроить модель и проверить связь"])
         AGENTS(["Настроить агента"])
