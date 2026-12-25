@@ -70,9 +70,9 @@
 
 Классы `OllamaProvider`, `OpenAIProvider` и `AnthropicProvider` в [providers.py](../app/providers.py) преобразуют общий список сообщений в запросы с форматом нужного API. Ответы переводятся в `Completion` с текстом и доступными счётчиками токенов. `RunContext` работает через интерфейс `Provider.complete`. Адаптер CLI преобразует вывод Grok и Codex в общий `CliResult`. [Адаптеры CLI](../app/cli_agents.py)
 
-### 4.3. Шаблонный метод (Template Method)
+### 4.3. Посредник (Mediator)
 
-`HTTPProvider.request` в [providers.py](../app/providers.py) задаёт порядок алгоритма HTTP-операции. Он открывает соединение с тайм-аутом, вызывает `headers()`, проверяет HTTP-статус, ограничивает объём ответа, разбирает JSON и нормализует ошибки. `AnthropicProvider.headers` переопределяет шаг подготовки заголовков для `x-api-key` и `anthropic-version`. Подкласс меняет один предусмотренный шаг и использует общую проверку для остальных.
+стратегии (`react`, `plan_execute`, `graph_agent`) не общаются напрямую ни с `Provider`, ни с `FileTools`, ни с логгером. Они дёргают только `context.decide`(), `context.act`(), `context.final`(). `RunContext` — центральный узел, который координирует всех «коллег»: провайдера, инструменты, сообщения, метрики, лог.
 
 ## 5. UML-диаграмма последовательности
 
