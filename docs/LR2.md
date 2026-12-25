@@ -86,8 +86,6 @@ flowchart LR
 ```mermaid
 flowchart LR
     OP["Оператор"]
-    LLM["Провайдер LLM"]
-    CLI["Grok Build / Codex CLI"]
     subgraph SYSTEM["Граница AgentBench"]
         MODELS(["Настроить модель и проверить связь"])
         AGENTS(["Настроить агента"])
@@ -99,6 +97,8 @@ flowchart LR
         HISTORY(["Просмотреть журнал и результаты"])
         EXPORT(["Выгрузить CSV или JSON"])
         STOP(["Остановить эксперимент"])
+        LLM["Провайдер LLM"]
+        CLI["Grok Build / Codex CLI"]
     end
     OP --- MODELS
     OP --- AGENTS
